@@ -7,30 +7,24 @@ const DANGEROUS_TOOLS = ["bash", "write", "edit", "webfetch", "patch", "todowrit
 export const DEFAULT_WORKER_TOOLS: ReadonlyArray<string> = ["read", "glob", "grep"];
 
 /**
- * Resolve the worker tool allowlist into the `Record<string, boolean>` shape
- * that the OpenCode SDK's `session.prompt({ body: { tools } })` expects.
+ * Resolve the worker tool allowlist into a map of tool names, where the last
+ * key that matches a tool decides:
  *
- * - When `options.workerTools` is absent → return the default read-only set
- *   (`read`, `glob`, `grep`).
- * - When `options.workerTools` is `[]` (empty array) → return `{}` so the
- *   workers run in pure LLM-only mode (no tools).
- * - When `options.workerTools` is a non-empty array of strings → return a
- *   map that:
- *     - sets every listed tool to `true`,
- *     - sets every well-known side-effect tool to `false` (defence in depth
- *       in case the SDK inherits the parent agent's tool surface when a
- *       tool is omitted from the map),
- *     - forces `moa_fusion: false` (recursion guard).
+ * - `"*": false` comes first, so a tool that is not listed is off. opencode
+ *   offers a worker everything its agent has, including the tools of MCP
+ *   servers, whose names cannot be known here.
+ * - Every listed tool is `true`: the default read-only set (`read`, `glob`,
+ *   `grep`) when `options.workerTools` is absent, and none when it is `[]`
+ *   (pure LLM-only mode).
+ * - Every well-known side-effect tool that is not listed is `false`, even if
+ *   the list has a wildcard.
+ * - `moa_fusion: false` (recursion guard).
  *
  * Throws `RoleResolutionError` with code `INVALID_WORKER_TOOLS` if the option
  * is present but is not an array of non-empty strings.
  */
 export function resolveWorkerTools(options: OptionsLike): Record<string, boolean> {
-  const raw = options.workerTools;
-
-  if (raw === undefined) {
-    return defaultToolsMap();
-  }
+  const raw = options.workerTools === undefined ? DEFAULT_WORKER_TOOLS : options.workerTools;
 
   if (!Array.isArray(raw)) {
     throw new RoleResolutionError(
@@ -48,11 +42,7 @@ export function resolveWorkerTools(options: OptionsLike): Record<string, boolean
     }
   }
 
-  if (raw.length === 0) {
-    return {};
-  }
-
-  const result: Record<string, boolean> = {};
+  const result: Record<string, boolean> = { "*": false };
   for (const name of raw) {
     result[name] = true;
   }
@@ -60,18 +50,6 @@ export function resolveWorkerTools(options: OptionsLike): Record<string, boolean
     if (!(dangerous in result)) {
       result[dangerous] = false;
     }
-  }
-  result.moa_fusion = false;
-  return result;
-}
-
-function defaultToolsMap(): Record<string, boolean> {
-  const result: Record<string, boolean> = {};
-  for (const name of DEFAULT_WORKER_TOOLS) {
-    result[name] = true;
-  }
-  for (const dangerous of DANGEROUS_TOOLS) {
-    result[dangerous] = false;
   }
   result.moa_fusion = false;
   return result;

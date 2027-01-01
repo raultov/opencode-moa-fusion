@@ -10,7 +10,7 @@
  * - Worker calls go through `ctx.session` child sessions (`callModelV2.ts`).
  * - V2 cannot scope tool selection per call, so a `moa_fusion` invocation made
  *   from inside a worker child session is refused here (the V1 transport
- *   disables the tool per prompt instead).
+ *   disables the tool in the worker's session instead).
  */
 import { define, type Plugin } from "@opencode/plugin/promise/plugin";
 import { createV2WorkerRunner } from "./callModelV2.js";
