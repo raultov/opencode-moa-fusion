@@ -31,9 +31,8 @@ answer from their outputs.
    - Worker 3 — openai/gpt-4o-mini — 6210ms — failed: timeout
    ```
 
-   This block is the user's only visibility into the worker subagents (they
-   are not navigable from the OpenCode TUI). **Never skip it**, even when
-   every worker succeeded.
+   This block is how the user sees at a glance which workers answered and how
+   long each one took. **Never skip it**, even when every worker succeeded.
 5. **Then synthesize** a single coherent answer immediately below the progress
    block:
    - Treat consensus across workers as authoritative.

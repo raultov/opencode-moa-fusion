@@ -2,14 +2,14 @@
 
 A Mixture-of-Agents (MoA) plugin for [OpenCode](https://github.com/opencode-ai/opencode). This tool fans out a single prompt to $N$ independent worker subagents in parallel. When all workers complete, it returns their outputs labelled — the **calling agent** then synthesizes a unified answer using its own model.
 
-> _Note: worker subagents run as background sessions and are not click-through navigable from the TUI like the builtin `task` tool. You can still inspect them out-of-band (debug mode, on-disk session logs, or the SDK)._
+> _Note: each worker runs in its own child session, which you can open from the TUI while it works or after it finishes. See [Opening Worker Sessions](#opening-worker-sessions)._
 
 ## Key Features
 
 - **Parallel workers**: Fan out to N models simultaneously
-- **Background worker sessions**: Each worker runs as a child session in the background (not navigable from the TUI)
+- **Background worker sessions**: Each worker runs as a child session in the background, and you can open it from the TUI
 - **No judge model**: The calling agent synthesizes the final answer — no extra model call needed
-- **Sessions persist**: Worker sessions are NOT deleted after completion, so you can still inspect them out-of-band (debug logs, on-disk session files, SDK)
+- **Sessions persist**: Worker sessions are NOT deleted after completion, so you can still open them later from the TUI, or read them with the SDK
 
 ## Installation
 
@@ -49,9 +49,9 @@ Running `npx opencode-moa-fusion@<version>` pins the installer version, and that
 ### Manual runtime installation
 
 ```bash
-npm install -g opencode-moa-fusion@1.4.2
+npm install -g opencode-moa-fusion@1.4.3
 # or
-bun add -g opencode-moa-fusion@1.4.2
+bun add -g opencode-moa-fusion@1.4.3
 ```
 
 ### Installation issues in corporate environments
@@ -75,7 +75,7 @@ Register the plugin in your OpenCode configuration. This can be done globally in
 {
   "plugin": [
     [
-      "opencode-moa-fusion@1.4.2",
+      "opencode-moa-fusion@1.4.3",
       {
         "workers": [
           "openai/gpt-4o-mini",
@@ -98,7 +98,7 @@ entry goes in the native `plugins` key:
 {
   "plugins": [
     {
-      "package": "opencode-moa-fusion@1.4.2",
+      "package": "opencode-moa-fusion@1.4.3",
       "options": {
         "workers": [
           "openai/gpt-4o-mini",
@@ -120,9 +120,29 @@ V2 notes:
 - The read-only system directive is folded into the prompt text (V2 prompts
   carry no system channel). The XML boundary wrapping, the actual
   prompt-injection defence, is unchanged.
-- `workerTools` cannot be scoped per call on V2: workers run with their agent's
-  tool set. A `moa_fusion` call made from inside a worker session is refused
-  (V1 disables the tool per prompt instead).
+- `workerTools` has no effect on V2: workers run with their agent's tool set,
+  which for the default `general` includes `shell` and `edit`. To restrict them,
+  define an agent and select it with the `agent` plugin option:
+
+  ```json
+  {
+    "agents": {
+      "moa-worker": {
+        "description": "Read-only MoA worker",
+        "mode": "subagent",
+        "permissions": [
+          { "action": "*", "resource": "*", "effect": "deny" },
+          { "action": "read", "resource": "*", "effect": "allow" },
+          { "action": "glob", "resource": "*", "effect": "allow" },
+          { "action": "grep", "resource": "*", "effect": "allow" }
+        ]
+      }
+    }
+  }
+  ```
+
+- A `moa_fusion` call made from inside a worker session is refused (V1 disables
+  the tool in the worker's session instead).
 - opencode V1 older than 1.18.29 cannot load the object entrypoint: stay on
   `opencode-moa-fusion@1.3.x` there.
 
@@ -133,11 +153,13 @@ V2 notes:
 | `workers` | `string[]` | _(required)_ | Worker model refs as `"providerID/modelID"`. |
 | `timeoutMs` | `number` | `300000` | Per-worker timeout in ms. |
 | `agent` | `string` | `"general"` | OpenCode agent profile each worker runs under. Cannot be overridden by the orchestrator at runtime — only via `opencode.json`. |
-| `workerTools` | `string[]` | `["read", "glob", "grep"]` | Allowlist of tools each worker may use. See below. |
+| `workerTools` | `string[]` | `["read", "glob", "grep"]` | Allowlist of tools each worker may use, on opencode V1 only. See below. |
 
 #### `workerTools` (optional)
 
 Each worker session runs as a child of the primary agent, but **workers are sandboxed to a read-only tool allowlist** so a compromised worker — or a prompt-injection payload that reaches a worker — cannot execute side-effects on your machine.
+
+> **opencode V1 only.** On V2, restrict the agent of the workers instead: see the [V2 notes](#opencode-v2-key-plugins).
 
 ```json
 {
@@ -155,7 +177,7 @@ Each worker session runs as a child of the primary agent, but **workers are sand
 
 - **Default**: `["read", "glob", "grep"]` — these are the minimum tools needed for code analysis, and none of them produce side effects.
 - **Empty array `[]`**: workers get **no** tools at all (pure LLM-only mode).
-- **Non-empty array**: only the listed tools are enabled. The well-known side-effect tools (`bash`, `write`, `edit`, `webfetch`, `patch`, `todowrite`) are explicitly **denied** unless you list them yourself.
+- **Non-empty array**: only the listed tools are enabled. Everything else is **denied**: the well-known side-effect tools (`bash`, `write`, `edit`, `webfetch`, `patch`, `todowrite`), `task`, `skill` and the tools of your MCP servers.
 - **`moa_fusion` is always forced off inside workers** to prevent recursion, even if you accidentally list it.
 - To expose knot MCP tools to workers, list them explicitly: `["read", "glob", "grep", "knot-mcp_search_hybrid_context", "knot-mcp_find_callers"]`.
 
@@ -234,10 +256,10 @@ prompt:
 
 The command instructs the agent to fan out via `moa_fusion`, **report worker
 completion to you** (model name, elapsed time and status per worker), and then
-synthesize the unified answer. Because worker subagents are not navigable from
-the OpenCode TUI, this progress block is the only built-in visibility you get
-into the parallel runs — the command requires the agent to print it before the
-synthesized answer, even when every worker succeeded. Example:
+synthesize the unified answer. This progress block shows at a glance how the
+parallel runs went (to read everything a worker did, [open its session](#opening-worker-sessions))
+— the command requires the agent to print it before the synthesized answer, even
+when every worker succeeded. Example:
 
 ```
 Workers completed:
@@ -292,7 +314,20 @@ The tool will:
 4. Return their outputs as labelled text
 5. The calling agent then synthesizes a unified answer
 
-**Inspecting worker sessions**: see the [disclaimer at the top of this README](#-important--worker-sessions-are-not-visually-navigable) — worker sessions are **not** click-through navigable in the TUI like the builtin `task` tool. They run in the background and can only be inspected out-of-band (debug/verbose mode, on-disk session logs, or the SDK).
+### Opening Worker Sessions
+
+Each worker has its own child session, titled `moa:<model>`. You can open it from the TUI while it works or after it finishes. With the default keys:
+
+| Action | opencode V1 | opencode V2 |
+| --- | --- | --- |
+| Open a running worker | `ctrl+x`, `↓` | `↓`, `enter` |
+| Open a finished worker | `ctrl+x`, `↓` | `↓`, `ctrl+a` (lists the inactive ones), `enter` |
+| Go to another worker | `←` / `→` | `↓`, `enter` in the same list |
+| Return to the main session | `↑` | `esc` |
+
+Recent V2 versions (2.7.0, but not 2.0.26) also add a line for each worker that finishes, such as `↳ General finished · moa:gpt-4o-mini`: click it to open the session.
+
+Clicking the `moa_fusion` call itself does not open the sessions, unlike the builtin `task` tool of V1.
 
 ### Tool Arguments
 
@@ -361,3 +396,7 @@ Worker sessions persist after completion so you can review their reasoning. If y
 ### Linter
 
 [Biome](https://biomejs.dev/) is configured via `biome.json`. It handles both linting and formatting with zero config beyond what's already in the repo. Run `bun run check` before committing to keep the tree clean.
+
+## License
+
+[MIT](LICENSE)
