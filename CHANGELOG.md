@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.3] - 2027-01-01
+
+### Security
+
+- **opencode V1: `workerTools` did not limit the workers to the listed tools.** It only blocked six tools by name. With any list, the default one included, workers also got `task`, `skill` and every tool of the configured MCP servers, and with `[]` they got all the tools, `bash` and `edit` among them. Now whatever is not listed is denied, as the README already said. If your workers use a tool that is not in the list, such as one of an MCP server, add it to `workerTools`.
+- **opencode V2: the README did not say next to `workerTools` that V2 ignores it.** It now does, and explains how to restrict the workers there, with an agent of your own.
+
+### Added
+
+- **MIT license**: a `LICENSE` file and the `license` field in `package.json`. Neither the repository nor npm said under which terms the plugin could be used.
+- `description` in `package.json`, the same text as on GitHub.
+
+### Fixed
+
+- **The README and the `/moa` command said that worker sessions cannot be opened from the TUI.** They can, while the workers run and after they finish: checked with opencode V1 (1.18.29 and 1.19.6) and V2 (2.0.26 and 2.7.0). The README now lists the keys for each generation.
+
 ## [1.4.2] - 2026-10-27
 
 ### Fixed
@@ -113,6 +129,12 @@ New:
 ```bash
 ANTHROPIC_API_KEY=x npx opencode-moa-fusion@latest
 ```
+
+## [1.3.1] - 2026-06-27
+
+### Fixed
+
+- **Installer**: `release-assets.githubusercontent.com` is now one of the hosts from which the installer accepts downloads. GitHub serves release assets from there.
 
 ## [1.3.0] - 2026-06-27
 

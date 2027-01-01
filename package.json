@@ -1,6 +1,8 @@
 {
   "name": "opencode-moa-fusion",
-  "version": "1.4.2",
+  "version": "1.4.3",
+  "description": "Mixture-of-Agents plugin for OpenCode V1 and V2: sends one prompt to several models at once and lets your agent merge the answers",
+  "license": "MIT",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
