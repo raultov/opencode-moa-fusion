@@ -3,7 +3,12 @@ import type { ToolContext, ToolDefinition } from "@opencode-ai/plugin";
 import type { OpencodeClient } from "@opencode-ai/sdk";
 import { sleep } from "bun";
 import { moaFusionTool } from "../src/tool.js";
-import { type MockClient, type MockPromptData, makeMockClient } from "./_fixtures/mockClient.js";
+import {
+  type MockClient,
+  type MockPromptData,
+  makeMockClient,
+  offersTool,
+} from "./_fixtures/mockClient.js";
 
 type ToolResult = Awaited<ReturnType<ToolDefinition["execute"]>>;
 type ObjectToolResult = { output: string; metadata: { partial: boolean } };
@@ -182,51 +187,56 @@ describe("tool [Component]", () => {
   });
 
   describe("Scenario: recursion guard", () => {
-    it("Given run When executed Then all prompt calls have tools.moa_fusion=false", async () => {
+    it("Given run When executed Then no worker session is offered moa_fusion", async () => {
       const client = getClientWithModels(async () => ({
         parts: [{ type: "text", text: "ok" }],
       }));
       const toolObj = getTool(client, {});
       await toolObj.execute({ prompt: "P", workers: ["p/m1"] }, ctxFor());
-      for (const call of client.__spy.promptCalls) {
-        expect(call.body.tools?.moa_fusion).toBe(false);
+      expect(client.__spy.createCalls).toHaveLength(1);
+      for (const call of client.__spy.createCalls) {
+        expect(offersTool(call.body?.permission, "moa_fusion")).toBe(false);
       }
     });
   });
 
   describe("Scenario: worker tool allowlist (default)", () => {
-    it("Given no options.workerTools When executed Then each worker prompt enables only read/glob/grep and denies bash/write/edit/webfetch", async () => {
+    it("Given no options.workerTools When executed Then each worker session is offered only read/glob/grep", async () => {
       const client = getClientWithModels(async () => ({
         parts: [{ type: "text", text: "ok" }],
       }));
       const toolObj = getTool(client, {});
       await toolObj.execute({ prompt: "P", workers: ["p/m1"] }, ctxFor());
-      const tools = client.__spy.promptCalls[0].body.tools;
-      expect(tools).toEqual({
-        read: true,
-        glob: true,
-        grep: true,
-        bash: false,
-        write: false,
-        edit: false,
-        webfetch: false,
-        patch: false,
-        todowrite: false,
-        moa_fusion: false,
-      });
+      const permission = client.__spy.createCalls[0].body?.permission;
+      const tools = [
+        "read",
+        "glob",
+        "grep",
+        "bash",
+        "write",
+        "edit",
+        "webfetch",
+        "task",
+        "db_drop",
+      ];
+      expect(tools.filter((tool) => offersTool(permission, tool))).toEqual([
+        "read",
+        "glob",
+        "grep",
+      ]);
     });
   });
 
   describe("Scenario: worker tool allowlist (custom)", () => {
-    it("Given options.workerTools=[] When executed Then the worker prompt has an empty tools map (only the recursion guard remains)", async () => {
+    it("Given options.workerTools=[] When executed Then the worker session is offered no tools", async () => {
       const client = getClientWithModels(async () => ({
         parts: [{ type: "text", text: "ok" }],
       }));
       const toolObj = getTool(client, { workerTools: [] });
       await toolObj.execute({ prompt: "P", workers: ["p/m1"] }, ctxFor());
-      expect(client.__spy.promptCalls[0].body.tools).toEqual({
-        moa_fusion: false,
-      });
+      const permission = client.__spy.createCalls[0].body?.permission;
+      const tools = ["read", "glob", "bash", "edit", "webfetch", "task", "db_drop", "moa_fusion"];
+      expect(tools.filter((tool) => offersTool(permission, tool))).toEqual([]);
     });
 
     it("Given options.workerTools includes moa_fusion When executed Then moa_fusion is still forced false", async () => {
@@ -235,8 +245,9 @@ describe("tool [Component]", () => {
       }));
       const toolObj = getTool(client, { workerTools: ["read", "moa_fusion"] });
       await toolObj.execute({ prompt: "P", workers: ["p/m1"] }, ctxFor());
-      expect(client.__spy.promptCalls[0].body.tools?.moa_fusion).toBe(false);
-      expect(client.__spy.promptCalls[0].body.tools?.read).toBe(true);
+      const permission = client.__spy.createCalls[0].body?.permission;
+      expect(offersTool(permission, "moa_fusion")).toBe(false);
+      expect(offersTool(permission, "read")).toBe(true);
     });
 
     it("Given options.workerTools is not an array When executed Then returns INVALID_WORKER_TOOLS without creating sessions", async () => {

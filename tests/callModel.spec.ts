@@ -1,6 +1,13 @@
 import { describe, expect, it } from "bun:test";
-import { callModel, READ_ONLY_DIRECTIVE, wrapUserPrompt } from "../src/callModel.js";
-import { makeMockClient } from "./_fixtures/mockClient.js";
+import {
+  callModel,
+  type PermissionRule,
+  READ_ONLY_DIRECTIVE,
+  workerPermission,
+  wrapUserPrompt,
+} from "../src/callModel.js";
+import { resolveWorkerTools } from "../src/workerTools.js";
+import { type MockAgent, makeMockClient, offersTool } from "./_fixtures/mockClient.js";
 
 describe("callModel [Component]", () => {
   describe("Scenario: happy path", () => {
@@ -39,9 +46,100 @@ describe("callModel [Component]", () => {
       expect(promptBody.parts as unknown as Array<{ type: "text"; text: string }>).toEqual([
         { type: "text", text: wrapUserPrompt("hello world") },
       ]);
-      expect(promptBody.tools).toEqual({ moa_fusion: false });
+      expect(client.__spy.createCalls[0].body?.permission).toEqual([
+        { permission: "moa_fusion", pattern: "*", action: "deny" },
+      ]);
+      // opencode turns this field into rules that replace those of the session.
+      expect(promptBody.tools).toBeUndefined();
 
       expect(client.__spy.deleteCalls).toHaveLength(0);
+    });
+  });
+
+  describe("Scenario: worker permissions", () => {
+    const outside = (pattern: string, action: PermissionRule["action"]): PermissionRule => ({
+      permission: "external_directory",
+      pattern,
+      action,
+    });
+    const general: MockAgent = {
+      name: "general",
+      permission: [
+        { permission: "*", pattern: "*", action: "allow" },
+        outside("*", "ask"),
+        outside("/data/tool-output/*", "allow"),
+        { permission: "read", pattern: "*.env", action: "ask" },
+      ],
+    };
+
+    const permissionOf = async (agents: () => Promise<{ data?: MockAgent[] }>, agent?: string) => {
+      const client = makeMockClient({
+        agents,
+        onPrompt: async () => ({ parts: [{ type: "text", text: "ok" }] }),
+      });
+      const result = await callModel({
+        client,
+        parentID: "p",
+        model: { providerID: "p", modelID: "m" },
+        text: "hello",
+        agent,
+        abort: new AbortController().signal,
+        timeoutMs: 1000,
+        tools: resolveWorkerTools({}),
+      });
+      expect(result.ok).toBe(true);
+      return client.__spy.createCalls[0].body?.permission ?? [];
+    };
+
+    it("Given the default allowlist When callModel is called Then opencode offers the worker the listed tools and nothing else", async () => {
+      const permission = await permissionOf(async () => ({ data: [general] }));
+      for (const tool of ["read", "glob", "grep"]) expect(offersTool(permission, tool)).toBe(true);
+      for (const tool of ["bash", "edit", "task", "skill", "github_delete_repo", "moa_fusion"])
+        expect(offersTool(permission, tool)).toBe(false);
+    });
+
+    it("Given an agent with rules for directories outside the project When callModel is called Then only those rules are kept, after the deny of everything", async () => {
+      const permission = await permissionOf(async () => ({ data: [general] }));
+      expect(permission.slice(0, 4)).toEqual([
+        { permission: "*", pattern: "*", action: "deny" },
+        outside("*", "ask"),
+        outside("/data/tool-output/*", "allow"),
+        { permission: "read", pattern: "*", action: "allow" },
+      ]);
+    });
+
+    it("Given opts.agent When callModel is called Then the kept rules are those of that agent", async () => {
+      const reviewer: MockAgent = { name: "reviewer", permission: [outside("*", "deny")] };
+      const permission = await permissionOf(
+        async () => ({ data: [general, reviewer] }),
+        "reviewer",
+      );
+      expect(permission.filter((rule) => rule.permission === "external_directory")).toEqual([
+        outside("*", "deny"),
+      ]);
+    });
+
+    it("Given opencode does not give the rules of the agent When callModel is called Then the worker runs with the deny of everything else intact", async () => {
+      const oldShape = { name: "general", permission: { edit: "allow", bash: { "*": "allow" } } };
+      const failures = [
+        async () => {
+          throw new Error("no such route");
+        },
+        async () => ({}),
+        async () => ({ data: [] }),
+        async () => ({ data: [oldShape as unknown as MockAgent] }),
+      ];
+      for (const agents of failures) {
+        const permission = await permissionOf(agents);
+        expect(permission[0]).toEqual({ permission: "*", pattern: "*", action: "deny" });
+        expect(permission.some((rule) => rule.permission === "external_directory")).toBe(false);
+        expect(offersTool(permission, "read")).toBe(true);
+      }
+    });
+
+    it("Given an allowlist whose wildcard matches moa_fusion When workerPermission is called Then moa_fusion is still denied", () => {
+      const tools = resolveWorkerTools({ workerTools: ["moa_fusion", "moa_*"] });
+      expect(offersTool(workerPermission(tools, []), "moa_fusion")).toBe(false);
     });
   });
 

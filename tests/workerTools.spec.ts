@@ -7,6 +7,7 @@ describe("resolveWorkerTools [Unit]", () => {
     it("Given options is empty When resolveWorkerTools is called Then returns the default read-only allowlist with explicit denies", () => {
       const result = resolveWorkerTools({});
       expect(result).toEqual({
+        "*": false,
         read: true,
         glob: true,
         grep: true,
@@ -31,9 +32,10 @@ describe("resolveWorkerTools [Unit]", () => {
   });
 
   describe("Scenario: empty allowlist", () => {
-    it("Given options.workerTools=[] When resolveWorkerTools is called Then returns {} (pure LLM-only mode)", () => {
+    it("Given options.workerTools=[] When resolveWorkerTools is called Then every tool is off (pure LLM-only mode)", () => {
       const result = resolveWorkerTools({ workerTools: [] });
-      expect(result).toEqual({});
+      expect(result["*"]).toBe(false);
+      expect(Object.values(result)).not.toContain(true);
     });
   });
 
@@ -41,6 +43,7 @@ describe("resolveWorkerTools [Unit]", () => {
     it("Given options.workerTools=['read','glob','grep'] When resolveWorkerTools is called Then returns those tools true and dangerous tools false", () => {
       const result = resolveWorkerTools({ workerTools: ["read", "glob", "grep"] });
       expect(result).toEqual({
+        "*": false,
         read: true,
         glob: true,
         grep: true,
@@ -69,6 +72,20 @@ describe("resolveWorkerTools [Unit]", () => {
       expect(result.read).toBe(true);
       expect(result.bash).toBe(true);
       expect(result.write).toBe(false);
+      expect(result.edit).toBe(false);
+      expect(result.moa_fusion).toBe(false);
+    });
+
+    it("Given any allowlist When resolveWorkerTools is called Then the deny of everything else is the first key, so the listed tools win over it", () => {
+      for (const workerTools of [undefined, [], ["read"], ["knot-mcp_*"]]) {
+        expect(Object.keys(resolveWorkerTools({ workerTools }))[0]).toBe("*");
+      }
+    });
+
+    it("Given options.workerTools=['*'] When resolveWorkerTools is called Then the side-effect tools stay false because they are not listed by name", () => {
+      const result = resolveWorkerTools({ workerTools: ["*"] });
+      expect(result["*"]).toBe(true);
+      expect(result.bash).toBe(false);
       expect(result.edit).toBe(false);
       expect(result.moa_fusion).toBe(false);
     });
