@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import type { Part } from "@opencode-ai/sdk";
 import {
   callModel,
   type PermissionRule,
@@ -6,7 +7,7 @@ import {
   wrapUserPrompt,
 } from "../src/callModel.js";
 import { resolveWorkerTools } from "../src/workerTools.js";
-import { makeMockClient } from "./_fixtures/mockClient.js";
+import { type MockPromptData, makeMockClient } from "./_fixtures/mockClient.js";
 import { effectOf, GENERAL_RULES_V1, offersTool } from "./_fixtures/permissions.js";
 
 describe("callModel [Component]", () => {
@@ -165,6 +166,41 @@ describe("callModel [Component]", () => {
         expect(result).toMatchObject({ ok: false, error });
         expect(client.__spy.createCalls).toHaveLength(0);
       }
+    });
+  });
+
+  describe("Scenario: worker that ends without an answer", () => {
+    const resultOf = async (data: MockPromptData) =>
+      callModel({
+        client: makeMockClient({ onPrompt: async () => data }),
+        parentID: "p",
+        model: { providerID: "p", modelID: "m" },
+        text: "hello",
+        abort: new AbortController().signal,
+        timeoutMs: 1000,
+      });
+
+    it("Given the model fails When callModel is called Then returns its error", async () => {
+      const result = await resultOf({
+        info: { error: { name: "APIError", data: { message: "invalid key", isRetryable: false } } },
+        parts: [],
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        sessionID: "mock_session_1",
+        error: "invalid key",
+      });
+    });
+
+    it("Given the user rejects a tool call When callModel is called Then returns why, not the text written before it", async () => {
+      const error = "The user rejected permission to use this specific tool call.";
+      const result = await resultOf({
+        parts: [
+          { type: "text", text: "Let me read the .env" },
+          { type: "tool", tool: "read", state: { status: "error", error } } as Part,
+        ],
+      });
+      expect(result).toMatchObject({ ok: false, error });
     });
   });
 

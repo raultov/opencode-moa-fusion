@@ -50,9 +50,11 @@ export function workerPermissionsV2(
   ).map(({ tool, resource, effect }) => ({ action: tool, resource, effect }));
 }
 
+type ErrorLike = { type: string; message: string };
 type MessageLike = {
   type: string;
-  content?: ReadonlyArray<{ type: string; text?: string }>;
+  content?: ReadonlyArray<{ type: string; text?: string; state?: { error?: ErrorLike } }>;
+  error?: ErrorLike;
 };
 
 /** Last assistant message text (all `text` parts joined), or empty. */
@@ -66,6 +68,16 @@ export function assistantText(messages: ReadonlyArray<MessageLike>): string {
       .join("");
   }
   return "";
+}
+
+/** Why the worker ended without an answer, if it did: its last assistant message has an error. */
+export function assistantError(messages: ReadonlyArray<MessageLike>): string | undefined {
+  const last = messages.filter((message) => message.type === "assistant").at(-1);
+  // When the user declines a tool call, only the error of the call says so
+  const declined = (last?.content ?? [])
+    .flatMap((part) => (last?.error?.type === "aborted" && part.state?.error) || [])
+    .at(-1);
+  return (declined ?? last?.error)?.message;
 }
 
 export function createV2WorkerRunner(
@@ -147,8 +159,20 @@ export function createV2WorkerRunner(
         };
       }
 
-      const messages = await session.context({ sessionID: childSessionID });
-      const output = assistantText(messages as ReadonlyArray<MessageLike>);
+      const messages = (await session.context({
+        sessionID: childSessionID,
+      })) as ReadonlyArray<MessageLike>;
+      const failure = assistantError(messages);
+      if (failure) {
+        return {
+          ok: false,
+          model: modelStr,
+          sessionID: childSessionID,
+          error: sanitizeErrorMessage(failure),
+          elapsedMs: Date.now() - start,
+        };
+      }
+      const output = assistantText(messages);
 
       return {
         ok: true,

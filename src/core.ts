@@ -141,7 +141,12 @@ export async function runMoaFusion(
       }),
     );
 
-    const workerResults = await Promise.all(workerPromises);
+    const workerResults = (await Promise.all(workerPromises)).map(
+      (result): WorkerResult =>
+        result.ok && result.output.trim() === ""
+          ? { ...result, ok: false, error: "The worker ended without an answer" }
+          : result,
+    );
     const partial = workerResults.some((w) => !w.ok);
 
     return {

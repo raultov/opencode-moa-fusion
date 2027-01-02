@@ -262,6 +262,32 @@ describe("createV2WorkerRunner [Component]", () => {
     });
   });
 
+  describe("Scenario: worker that ends without an answer", () => {
+    const resultOf = async (message: unknown) => {
+      const { session } = makeSession({ context: async () => [assistant("earlier"), message] });
+      return createV2WorkerRunner(session, makeAgents())(baseCall());
+    };
+
+    it("Given the model fails When run Then returns its error", async () => {
+      const error = { type: "provider.auth", message: "invalid key" };
+      const result = await resultOf({ type: "assistant", content: [], error });
+      expect(result).toMatchObject({ ok: false, sessionID: "ses_child", error: "invalid key" });
+    });
+
+    it("Given the user declines a tool call When run Then returns why, not the text written before it", async () => {
+      const aborted = (message: string) => ({ type: "aborted", message });
+      const result = await resultOf({
+        type: "assistant",
+        content: [
+          { type: "text", text: "Let me read the .env" },
+          { type: "tool", state: { error: aborted("The user declined this tool call") } },
+        ],
+        error: aborted("Step interrupted"),
+      });
+      expect(result).toMatchObject({ ok: false, error: "The user declined this tool call" });
+    });
+  });
+
   it("Given several assistant messages When extracting text Then the last assistant message wins", () => {
     const text = assistantText([assistant("first"), { type: "user" }, assistant("second")]);
     expect(text).toBe("second");

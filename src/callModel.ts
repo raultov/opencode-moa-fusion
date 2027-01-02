@@ -76,11 +76,25 @@ async function inheritedRules(
 }
 
 type PromptResult = {
-  data: { info: AssistantMessage; parts: Part[] } | undefined;
+  data: { info?: AssistantMessage; parts: Part[] } | undefined;
   error: { name?: string; data?: { message?: string } } | undefined;
   request: Request;
   response: Response;
 };
+
+/**
+ * Why a worker ended without an answer, if it did: its model failed, or the user rejected a tool
+ * call, which ends the turn. These are the checks of opencode's own `task` tool.
+ */
+function failureOf(data: PromptResult["data"]): string | undefined {
+  const error = data?.info?.error;
+  if (error) return String(error.data.message ?? error.name);
+  return (data?.parts ?? [])
+    .flatMap((part) =>
+      part.type === "tool" && part.state.status === "error" ? [part.state.error] : [],
+    )
+    .at(-1);
+}
 
 export type CallModelOpts = WorkerCall & {
   client: OpencodeClient;
@@ -149,6 +163,7 @@ export async function callModel(opts: CallModelOpts): Promise<WorkerResult> {
       opts.abort.removeEventListener("abort", onOuterAbort);
     }
 
+    const failure = failureOf(promptRes?.data);
     let errStr: string | undefined;
 
     if (ac.signal.aborted) {
@@ -157,6 +172,8 @@ export async function callModel(opts: CallModelOpts): Promise<WorkerResult> {
       errStr = sanitizeErrorMessage(promptError);
     } else if (promptRes?.error) {
       errStr = sanitizeErrorMessage(promptRes.error);
+    } else if (failure) {
+      errStr = sanitizeErrorMessage(failure);
     }
 
     if (errStr !== undefined) {

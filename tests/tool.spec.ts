@@ -118,6 +118,16 @@ describe("tool [Component]", () => {
     });
   });
 
+  describe("Scenario: worker without an answer", () => {
+    it("Given a worker ends without any text When executed Then it is reported as failed, not ok", async () => {
+      const client = getClientWithModels(async () => ({ parts: [{ type: "text", text: "\n" }] }));
+      const res = await getTool(client, {}).execute({ prompt: "P", workers: ["p/m1"] }, ctxFor());
+      expectObject(res);
+      expect(res.metadata.partial).toBe(true);
+      expect(res.output).toContain("failed: The worker ended without an answer)");
+    });
+  });
+
   describe("Scenario: all workers fail", () => {
     it("Given all fail When executed Then output includes all errors", async () => {
       const client = getClientWithModels(async () => {
