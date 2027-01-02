@@ -58,9 +58,9 @@ Running `npx opencode-moa-fusion@<version>` pins the installer version, and that
 ### Manual runtime installation
 
 ```bash
-npm install -g opencode-moa-fusion@1.4.3
+npm install -g opencode-moa-fusion@1.5.0
 # or
-bun add -g opencode-moa-fusion@1.4.3
+bun add -g opencode-moa-fusion@1.5.0
 ```
 
 ### Installation issues in corporate environments
@@ -84,7 +84,7 @@ Register the plugin in your OpenCode configuration. This can be done globally in
 {
   "plugin": [
     [
-      "opencode-moa-fusion@1.4.3",
+      "opencode-moa-fusion@1.5.0",
       {
         "workers": [
           "openai/gpt-4o-mini",
@@ -107,7 +107,7 @@ entry goes in the native `plugins` key:
 {
   "plugins": [
     {
-      "package": "opencode-moa-fusion@1.4.3",
+      "package": "opencode-moa-fusion@1.5.0",
       "options": {
         "workers": [
           "openai/gpt-4o-mini",
@@ -185,7 +185,7 @@ You can combine any of the plugin options in a single `opencode.json` block. The
 {
   "plugin": [
     [
-      "opencode-moa-fusion@1.3.10",
+      "opencode-moa-fusion@1.5.0",
       {
         "workers": [
           "openai/gpt-4o-mini",

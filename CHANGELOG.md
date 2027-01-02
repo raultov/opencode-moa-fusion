@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2027-01-02
+
+### Security
+
+- **opencode V2: `workerTools` now limits the workers.** V2 ignored it, so they got every tool of their agent, `shell` and `edit` among them, even with `[]`. It now works like on V1, **also if you do not set it**: workers only get `read`, `glob` and `grep`. If yours use the shell, the web or the tools of an MCP server, add them to `workerTools`. The README explains [what is different on V2](README.md#workertools-on-opencode-v2), such as the tools of MCP servers before 2.2.0.
+- **opencode V1: workers skipped the rules of their agent for the tools in `workerTools`.** They read `.env` files without asking, for example, and used tools that the agent or the calling session denies. Those rules now apply, as with any other subagent. This also means that listing a tool no longer enables it if the agent denies it, as `general` does with `todowrite`.
+
+### Added
+
+- **Installer**: `--workers=<provider/model>,...` chooses the workers without asking.
+
+### Fixed
+
+- **A worker that ended without an answer was reported as `ok`, with an empty text**: when its model failed (an invalid key, for example), when the user rejected one of its tool calls and, on V2, when its `agent` does not exist. It is now reported as failed, with the reason if opencode gives one.
+- **opencode V1: with `write` in `workerTools` but not `edit`, workers got neither.** opencode has a single permission for both, so now any of them enables the two.
+- **Installer: the non-interactive mode did not install anything.** The command in the README failed, because it lacked `--scope`. With it, the installer showed the model selector, ran out of input and exited with code 0. Without a terminal, it now keeps the workers of `opencode.json` if there is no `--workers`, and if it needs something else it says so and exits with code 1. The README documents the three options.
+- **Installer: installing again dropped the `workerTools`, `agent` and `timeoutMs` of the previous entry**, so the workers went back to the default tools and agent. It now only replaces the version and the workers.
+- **Installer: if the plugin was under `plugins`, the key of opencode V2, it added a second entry under `plugin`.** V2 uses that one, so it ignored your `workerTools` and the rest of your options. The installer now updates the entry where it is. If an earlier version left you with two, run it again: it merges them into one.
+- **Installer: if it could not get the list of models, it removed the workers already configured.** It now keeps them.
+- **Installer**: Ctrl+C at the question about the command name accepted the default one and went on. It now cancels.
+- **Installer**: with the input redirected inside a terminal, it did not exit after installing.
+- **Installer**: options that it does not know are still ignored, but no longer silently.
+
 ## [1.4.3] - 2027-01-01
 
 ### Security
