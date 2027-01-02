@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.1] - 2027-01-02
+
+### Fixed
+
+- **opencode V2 2.3.0 and newer: the agent received the answer of each worker twice**, so every request of the conversation cost more. Besides the result of `moa_fusion`, opencode adds the last answer of each child session to the conversation. The plugin now keeps that copy from the model, unless it says something that the result does not, for example because opencode cut a very long one. In the TUI, it is still the line that opens the session of the worker.
+- **Workers went on after `timeoutMs`, or after you stopped the agent**, and spent tokens for nothing. They now stop. On V2 2.3.0 and newer, they also started the agent again when they finished, even if you had stopped it.
+- **opencode V2 before 2.4.2: `timeoutMs` had no effect.** `moa_fusion` waited until every worker finished, and then discarded the answers of those that had taken longer.
+- **opencode V2: the texts of an answer ran together** when a worker wrote several in its last message. A blank line now separates them.
+
 ## [1.5.0] - 2027-01-02
 
 ### Security
