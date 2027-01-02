@@ -137,8 +137,30 @@ describe("install-merge-config.mjs [CLI]", () => {
 
       const written = JSON.parse(fs.readFileSync(configPath, "utf-8"));
       expect(written.plugin).toEqual([
-        "unrelated-plugin@2.0.0",
         ["opencode-moa-fusion@1.2.7", { workers: ["new/model"] }],
+        "unrelated-plugin@2.0.0",
+      ]);
+    });
+
+    it("Given an existing moa-fusion entry with more options When merge runs Then only its version and workers change", () => {
+      const options = { workerTools: [], agent: "careful", timeoutMs: 1000 };
+      fs.writeFileSync(
+        configPath,
+        JSON.stringify({
+          plugin: [["opencode-moa-fusion@1.0.0", { workers: ["old/model"], ...options }]],
+        }),
+      );
+
+      const r = runScript([
+        `--config-path=${configPath}`,
+        `--plugin-spec=opencode-moa-fusion@1.2.7`,
+        `--workers=new/model`,
+      ]);
+      expect(r.status).toBe(0);
+
+      const written = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+      expect(written.plugin).toEqual([
+        ["opencode-moa-fusion@1.2.7", { workers: ["new/model"], ...options }],
       ]);
     });
 
@@ -154,6 +176,67 @@ describe("install-merge-config.mjs [CLI]", () => {
 
       const written = JSON.parse(fs.readFileSync(configPath, "utf-8"));
       expect(written.plugin).toEqual([["opencode-moa-fusion@1.2.7", { workers: ["x/y"] }]]);
+    });
+  });
+
+  describe("Scenario: config of opencode V2, with the `plugins` key", () => {
+    const merge = (config: unknown) => {
+      fs.writeFileSync(configPath, JSON.stringify(config));
+      const r = runScript([
+        `--config-path=${configPath}`,
+        `--plugin-spec=opencode-moa-fusion@1.2.7`,
+        `--workers=new/model`,
+      ]);
+      expect(r.status).toBe(0);
+      return JSON.parse(fs.readFileSync(configPath, "utf-8"));
+    };
+    const options = { workerTools: [], agent: "careful" };
+
+    it("Given the entry is under plugins When merge runs Then it is updated there, without adding another under plugin", () => {
+      const other = { package: "unrelated-plugin@2.0.0" };
+      for (const previous of [
+        { package: "opencode-moa-fusion@1.0.0", options: { workers: ["old/model"], ...options } },
+        { package: "opencode-moa-fusion@1.0.0" },
+        "opencode-moa-fusion@1.0.0",
+      ]) {
+        const kept = typeof previous === "object" && previous.options ? options : {};
+        expect(merge({ plugin: ["a-v1-plugin"], plugins: [previous, other] })).toEqual({
+          plugin: ["a-v1-plugin"],
+          plugins: [
+            { package: "opencode-moa-fusion@1.2.7", options: { workers: ["new/model"], ...kept } },
+            other,
+          ],
+        });
+      }
+    });
+
+    it("Given no previous entry and only the plugins key When merge runs Then adds the entry there, in the format of V2", () => {
+      expect(merge({ plugins: [] })).toEqual({
+        plugins: [{ package: "opencode-moa-fusion@1.2.7", options: { workers: ["new/model"] } }],
+      });
+    });
+
+    it("Given an entry under each key When merge runs Then one is left under plugin, with the options of both", () => {
+      const written = merge({
+        plugin: [
+          "a-v1-plugin",
+          ["opencode-moa-fusion@1.4.3", { workers: ["old/model"], agent: "in-use" }],
+          "opencode-moa-fusion@1.0.0",
+          "another-v1-plugin",
+        ],
+        plugins: [{ package: "opencode-moa-fusion@1.4.2", options }, "unrelated-plugin@2.0.0"],
+      });
+      expect(written).toEqual({
+        plugin: [
+          "a-v1-plugin",
+          [
+            "opencode-moa-fusion@1.2.7",
+            { workers: ["new/model"], workerTools: [], agent: "in-use" },
+          ],
+          "another-v1-plugin",
+        ],
+        plugins: ["unrelated-plugin@2.0.0"],
+      });
     });
   });
 

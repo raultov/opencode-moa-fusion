@@ -16,7 +16,10 @@
 //   - Backs up the existing file with a timestamped .bak.<iso> name BEFORE
 //     writing, so the user can always recover the previous content.
 //   - Adds the plugin entry (removing any previous opencode-moa-fusion
-//     entry first, regardless of pinned version).
+//     entry first, regardless of pinned version). Options of that entry other
+//     than the workers, such as workerTools, are kept.
+//   - The entry stays where it was: under `plugin` or `plugins`, and in the
+//     same position.
 //   - Writes the new config (2-space indent, trailing newline).
 //   - Prints progress to stdout. Exits 0 on success, 1 on failure.
 
@@ -25,6 +28,10 @@ import path from "node:path";
 import process from "node:process";
 
 const PLUGIN_NAME = "opencode-moa-fusion";
+
+// Keys with the list of plugins. opencode V1 only reads `plugin`. V2 reads both
+// and, if the same plugin is in the two, uses the entry of `plugin`.
+const PLUGIN_KEYS = ["plugin", "plugins"];
 
 function parseArgs(argv) {
   const args = {
@@ -133,21 +140,49 @@ function loadConfig(configPath) {
   return { cfg: parsed, existed: true };
 }
 
+// An entry is the spec or, with options, [spec, options] under `plugin` and
+// { package, options } under `plugins`.
+function parseEntry(entry) {
+  if (typeof entry === "string") return { spec: entry };
+  if (Array.isArray(entry)) return { spec: entry[0], options: entry[1] };
+  return { spec: entry?.package, options: entry?.options };
+}
+
+function isOwnEntry(entry) {
+  const { spec } = parseEntry(entry);
+  return typeof spec === "string" && spec.startsWith(PLUGIN_NAME);
+}
+
 function mergePluginEntry(cfg, pluginSpec, workers) {
-  if (!Array.isArray(cfg.plugin)) cfg.plugin = [];
-  cfg.plugin = cfg.plugin.filter((p) => {
-    if (typeof p === "string") return !p.startsWith(PLUGIN_NAME);
-    if (Array.isArray(p) && typeof p[0] === "string") {
-      return !p[0].startsWith(PLUGIN_NAME);
-    }
-    return true;
-  });
-  const pluginConfig = workers.length > 0 ? { workers } : {};
-  if (Object.keys(pluginConfig).length === 0) {
-    cfg.plugin.push(pluginSpec);
-  } else {
-    cfg.plugin.push([pluginSpec, pluginConfig]);
+  const keys = PLUGIN_KEYS.filter((key) => Array.isArray(cfg[key]));
+  const ownKeys = keys.filter((key) => cfg[key].some(isOwnEntry));
+  const key = ownKeys[0] ?? keys[0] ?? PLUGIN_KEYS[0];
+  if (ownKeys.length > 1) {
+    process.stdout.write(
+      `[install-merge-config] ${PLUGIN_NAME} was under "plugin" and "plugins": merging both into "${key}", which opencode V1 and V2 read\n`,
+    );
   }
+
+  // Reversed, so that the options of the first one, the one in use, win
+  const previous = ownKeys.flatMap((k) => cfg[k].filter(isOwnEntry)).reverse();
+  const { workers: _replaced, ...options } = Object.assign(
+    {},
+    ...previous.map((p) => parseEntry(p).options),
+  );
+  const pluginConfig = workers.length > 0 ? { workers, ...options } : options;
+  let entry = pluginSpec;
+  if (Object.keys(pluginConfig).length > 0) {
+    entry =
+      key === "plugins"
+        ? { package: pluginSpec, options: pluginConfig }
+        : [pluginSpec, pluginConfig];
+  }
+
+  if (!Array.isArray(cfg[key])) cfg[key] = [];
+  const index = cfg[key].findIndex(isOwnEntry);
+  for (const k of ownKeys) cfg[k] = cfg[k].filter((p) => !isOwnEntry(p));
+  // In the same place, because the order of the list can matter
+  cfg[key].splice(index === -1 ? cfg[key].length : index, 0, entry);
   return cfg;
 }
 

@@ -211,6 +211,25 @@ describe("getExistingWorkers [Unit]", () => {
     expect(getExistingWorkers(configPath)).toEqual(["a/b", "c/d"]);
   });
 
+  it("Given the entry of opencode V2, under plugins Then returns its workers", () => {
+    const configPath = path.join(tmpDir, "opencode.json");
+    const entry = { package: "opencode-moa-fusion@1.0.0", options: { workers: ["a/b", "c/d"] } };
+    fs.writeFileSync(configPath, JSON.stringify({ plugins: ["other-plugin", entry] }));
+    expect(getExistingWorkers(configPath)).toEqual(["a/b", "c/d"]);
+  });
+
+  it("Given an entry under plugin and another under plugins Then returns the workers of plugin, or the others if it has none", () => {
+    const configPath = path.join(tmpDir, "opencode.json");
+    const plugins = [{ package: "opencode-moa-fusion@1.0.0", options: { workers: ["v2/model"] } }];
+    for (const [plugin, expected] of [
+      [[["opencode-moa-fusion@1.0.0", { workers: ["a/b"] }]], ["a/b"]],
+      [["opencode-moa-fusion@1.0.0"], ["v2/model"]],
+    ]) {
+      fs.writeFileSync(configPath, JSON.stringify({ plugin, plugins }));
+      expect(getExistingWorkers(configPath)).toEqual(expected as string[]);
+    }
+  });
+
   it("Given a bare moa-fusion plugin string (no config) Then returns an empty array", () => {
     const configPath = path.join(tmpDir, "opencode.json");
     fs.writeFileSync(configPath, JSON.stringify({ plugin: ["opencode-moa-fusion@1.0.0"] }));
@@ -442,10 +461,39 @@ describe("CLI [E2E] (without a terminal, as in CI, unless a test gives it one)",
     }
   });
 
-  it("Given no --workers and some in opencode.json When run Then keeps them", () => {
-    const options = { workers: ["a/b", "c/d"] };
+  it("Given no --workers and some in opencode.json When run Then only changes the version of the entry", () => {
+    const options = { workers: ["a/b", "c/d"], workerTools: [], agent: "careful" };
     writeConfig({ plugin: [["opencode-moa-fusion@1.0.0", options]] });
     expect(install(["--scope=global", "--command-name=moa"]).exitCode).toBe(0);
+    expect(readPlugins()).toEqual([[`opencode-moa-fusion@${VERSION}`, options]]);
+  });
+
+  it("Given a config of opencode V2 When run Then updates the entry under plugins and adds no other", () => {
+    const options = { workers: ["a/b"], workerTools: ["read"] };
+    writeConfig({ plugins: [{ package: "opencode-moa-fusion@1.0.0", options }] });
+    expect(install(["--scope=global", "--command-name=moa"]).exitCode).toBe(0);
+    expect(JSON.parse(fs.readFileSync(configPath, "utf-8"))).toEqual({
+      plugins: [{ package: `opencode-moa-fusion@${VERSION}`, options }],
+    });
+  });
+
+  it("Given a terminal and no list of models When run Then keeps the configured workers", async () => {
+    const options = { workers: ["a/b", "c/d"], workerTools: [] };
+    writeConfig({ plugin: [["opencode-moa-fusion@1.0.0", options]] });
+    fs.writeFileSync(path.join(tmpDir, "bin", "opencode"), "#!/bin/sh\nexit 1\n");
+    let output = "";
+    const proc = Bun.spawn([...command, "--scope=global", "--command-name=moa"], {
+      ...spawnOptions(),
+      terminal: {
+        data: (_terminal, data) => {
+          output += data.toString();
+        },
+      },
+    });
+    const exitCode = await proc.exited;
+    proc.terminal?.close();
+    expect(exitCode).toBe(0);
+    expect(output).toContain("Keeping the configured workers: a/b, c/d");
     expect(readPlugins()).toEqual([[`opencode-moa-fusion@${VERSION}`, options]]);
   });
 

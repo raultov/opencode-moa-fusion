@@ -172,7 +172,8 @@ function stripJsonc(input: string): string {
 }
 
 // Read the previously configured workers for opencode-moa-fusion from an
-// existing opencode.json so the multi-select prompt can pre-select them.
+// existing opencode.json so the multi-select prompt can pre-select them, or
+// keep them when there is nothing to select from.
 // Returns an empty array when the file does not exist, cannot be parsed,
 // or does not yet contain an opencode-moa-fusion plugin entry. Any error
 // is swallowed: pre-selection is a best-effort UX feature and must never
@@ -200,18 +201,14 @@ export function getExistingWorkers(configPath: string): string[] {
 
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return [];
 
-  const plugins = (parsed as Record<string, unknown>).plugin;
-  if (!Array.isArray(plugins)) return [];
+  // opencode V2 reads both keys. If the plugin is in the two, it uses the entry of `plugin`.
+  const { plugin, plugins } = parsed as Record<string, unknown>;
+  for (const entry of [plugin, plugins].flatMap((list) => (Array.isArray(list) ? list : []))) {
+    const [spec, config] = Array.isArray(entry) ? entry : [entry?.package, entry?.options];
+    if (typeof spec !== "string" || !spec.startsWith("opencode-moa-fusion")) continue;
 
-  for (const entry of plugins) {
-    if (!Array.isArray(entry)) continue;
-    if (typeof entry[0] !== "string") continue;
-    if (!entry[0].startsWith("opencode-moa-fusion")) continue;
-
-    const config = entry[1];
-    if (typeof config !== "object" || config === null) return [];
-    const workers = (config as Record<string, unknown>).workers;
-    if (!Array.isArray(workers)) return [];
+    const workers: unknown = config?.workers;
+    if (!Array.isArray(workers)) continue;
     return workers.filter((w): w is string => typeof w === "string");
   }
 
@@ -491,14 +488,15 @@ async function main(): Promise<void> {
   } else {
     console.log(`\n${C.blue}Fetching available models...${C.reset}`);
     const models = getOpencodeModels();
+    workers = getExistingWorkers(configPath);
     if (models.length > 0) {
-      const existingWorkers = getExistingWorkers(configPath);
-      workers = await multiSelectPrompt(models, existingWorkers);
+      workers = await multiSelectPrompt(models, workers);
     } else {
-      console.log(
-        `${C.yellow}Could not fetch models. You can add them to opencode.json manually later.${C.reset}`,
-      );
-      workers = [];
+      const next =
+        workers.length > 0
+          ? `Keeping the configured workers: ${workers.join(", ")}`
+          : "You can add them to opencode.json manually later.";
+      console.log(`${C.yellow}Could not fetch models. ${next}${C.reset}`);
     }
   }
 
