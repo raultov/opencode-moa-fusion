@@ -141,7 +141,7 @@ V2 notes:
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `workers` | `string[]` | _(required)_ | Worker model refs as `"providerID/modelID"`. |
-| `timeoutMs` | `number` | `300000` | Per-worker timeout in ms. |
+| `timeoutMs` | `number` | `300000` | Per-worker timeout in ms. A worker that takes longer is stopped. |
 | `agent` | `string` | `"general"` | OpenCode agent profile each worker runs under. Cannot be overridden by the orchestrator at runtime — only via `opencode.json`. |
 | `workerTools` | `string[]` | `["read", "glob", "grep"]` | Allowlist of tools each worker may use. See below. |
 
@@ -321,7 +321,7 @@ Each worker has its own child session, titled `moa:<model>`. You can open it fro
 | Go to another worker | `←` / `→` | `↓`, `enter` in the same list |
 | Return to the main session | `↑` | `esc` |
 
-Recent V2 versions (2.7.0, but not 2.0.26) also add a line for each worker that finishes, such as `↳ General finished · moa:gpt-4o-mini`: click it to open the session.
+Since 2.3.0, V2 also adds a line for each worker that finishes, such as `↳ General finished · moa:gpt-4o-mini`: click it to open the session. Behind it there is a copy of the answer of the worker, which opencode adds to the conversation. The plugin keeps that copy from the model when the result of `moa_fusion` already has the answer.
 
 Clicking the `moa_fusion` call itself does not open the sessions, unlike the builtin `task` tool of V1.
 
@@ -366,7 +366,8 @@ Because the tool's output explicitly instructs the agent to synthesize a single 
 - **`moa_fusion: no models configured`**: You haven't provided worker models via the tool arguments or the `opencode.json` configuration. Make sure to pass the `options` object with `workers` when registering the plugin, or include them in the prompt.
 - **`Unknown model: <provider>/<model>`**: The provided model name isn't registered in your OpenCode providers configuration. Worker refs must be fully qualified as `providerID/modelID` and match the spelling under `provider` in your `opencode.json` exactly (e.g. `google/gemini-2.5-flash`, not `gemini-2.5-flash`).
 - **A worker fails with `The user rejected permission…` or `The user declined this tool call`**: it asked to do something that needs your approval, such as reading a `.env`, and the answer was no. opencode ends the turn of the worker there. On V1, `opencode run` also answers no, because it cannot ask you. If the workers should be able to do it, allow it in the rules of their agent.
-- **Worker Timeouts**: If a worker takes too long and times out, the output will include the error. You can increase `timeoutMs` to give slow models more time.
+- **Worker Timeouts**: If a worker takes longer than `timeoutMs`, it is stopped, and the output will include the error. You can increase `timeoutMs` to give slow models more time.
+- **Stopping the workers**: They stop with the agent that called them, for example when you press `esc`.
 - **`Error: Server exited with code 1`** when running examples: This happens if another opencode instance is already listening on port 4096. Kill the existing process or change the port.
 
 ## Session Cleanup
