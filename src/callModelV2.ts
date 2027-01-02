@@ -3,26 +3,52 @@
  * `ctx.session` domain (`create` → `prompt` → `wait` → `context`), mirroring
  * the V1 `callModel.ts` semantics.
  *
- * Two V2 deviations from V1, both inherent to the V2 prompt contract
- * (`SessionPromptInput` has no `system`, `model`, `parts` or `tools` fields):
- *
- * - The model moves to `session.create` and the read-only system directive
- *   folds into the prompt text. The XML boundary wrapping (the actual prompt-
- *   injection defence) is unchanged.
- * - Worker tool selection (the `workerTools` option) cannot be scoped per
- *   call; worker sessions run with their agent's tool set. Recursion through
- *   `moa_fusion` is still blocked (see `v2.ts`, worker session guard).
+ * The V2 prompt contract (`SessionPromptInput`) has no `system`, `model`,
+ * `parts` or `tools` fields, so the model and the worker's tools (as
+ * `permissions`) go in `session.create`, and the read-only system directive
+ * folds into the prompt text. The XML boundary wrapping (the actual prompt-
+ * injection defence) is unchanged.
  */
-import type { SessionApi } from "@opencode/client/promise/api";
+import type { AgentApi, SessionApi } from "@opencode/client/promise/api";
 import { READ_ONLY_DIRECTIVE, type WorkerCall, type WorkerRunner, wrapUserPrompt } from "./core.js";
 import { sanitizeErrorMessage } from "./sanitize.js";
 import type { WorkerResult } from "./types.js";
+import { type PermissionNames, workerRules } from "./workerTools.js";
 
-type CreateInput = Parameters<SessionApi["create"]>[0];
+type CreateInput = NonNullable<Parameters<SessionApi["create"]>[0]>;
 type PromptInput = Parameters<SessionApi["prompt"]>[0];
 type RequestOptions = Parameters<SessionApi["create"]>[1];
 
-export type V2SessionClient = Pick<SessionApi, "create" | "prompt" | "wait" | "context">;
+export type V2SessionClient = Pick<SessionApi, "get" | "create" | "prompt" | "wait" | "context">;
+export type V2AgentClient = Pick<AgentApi, "get">;
+
+/** A permission rule of opencode V2. The last rule that matches wins. */
+export type PermissionRuleV2 = NonNullable<CreateInput["permissions"]>[number];
+
+const V2_NAMES: PermissionNames = {
+  // The first two are V1 tools that V2 knows by another name
+  aliases: new Map([
+    ["bash", "shell"],
+    ["task", "subagent"],
+    ["write", "edit"],
+    ["patch", "edit"],
+  ]),
+  explicit: new Set(["artifact_publish", "handoff"]),
+};
+
+/** Session rules of a worker. See `workerRules`. */
+export function workerPermissionsV2(
+  tools: Record<string, boolean>,
+  inherited: readonly PermissionRuleV2[],
+): PermissionRuleV2[] {
+  return workerRules(
+    // A wildcard in the list does not enable `execute`: before V2 2.2.3, its programs can make any
+    // HTTP request.
+    { execute: false, ...tools },
+    inherited.map(({ action, resource, effect }) => ({ tool: action, resource, effect })),
+    V2_NAMES,
+  ).map(({ tool, resource, effect }) => ({ action: tool, resource, effect }));
+}
 
 type MessageLike = {
   type: string;
@@ -44,19 +70,29 @@ export function assistantText(messages: ReadonlyArray<MessageLike>): string {
 
 export function createV2WorkerRunner(
   session: V2SessionClient,
+  agents: V2AgentClient,
   workerSessionIDs?: Set<string>,
 ): WorkerRunner {
   return async (call: WorkerCall): Promise<WorkerResult> => {
     const start = Date.now();
     const modelStr = `${call.model.providerID}/${call.model.modelID}`;
+    const agentID = call.agent || "general";
     let childSessionID: string | undefined;
 
     try {
+      const [agent, parent] = await Promise.all([
+        agents.get({ agentID }),
+        session.get({ sessionID: call.parentID }),
+      ]);
       const created = await session.create({
         parentID: call.parentID,
         title: `moa:${call.model.modelID}`,
-        agent: call.agent || "general",
+        agent: agentID,
         model: { id: call.model.modelID, providerID: call.model.providerID },
+        permissions: workerPermissionsV2(call.tools ?? {}, [
+          ...agent.data.permissions,
+          ...(parent.permissions ?? []),
+        ]),
       } as CreateInput);
 
       childSessionID = created?.id;

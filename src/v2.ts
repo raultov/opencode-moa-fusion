@@ -8,9 +8,8 @@
  * - Tool input is a JSON Schema literal (the V1 zod shape lives in `tool.ts`;
  *   keep both in sync).
  * - Worker calls go through `ctx.session` child sessions (`callModelV2.ts`).
- * - V2 cannot scope tool selection per call, so a `moa_fusion` invocation made
- *   from inside a worker child session is refused here (the V1 transport
- *   disables the tool in the worker's session instead).
+ * - Worker sessions are created without `moa_fusion`. An invocation made from
+ *   inside one is refused here anyway, as a second barrier against recursion.
  */
 import { define, type Plugin } from "@opencode/plugin/promise/plugin";
 import { createV2WorkerRunner } from "./callModelV2.js";
@@ -67,7 +66,7 @@ export function createMoaFusionV2(): Plugin {
               return { output: WORKER_REFUSAL, metadata: { partial: true } };
             }
             return runMoaFusion(args as MoaArgs, options, {
-              runWorker: createV2WorkerRunner(ctx.session, workerSessions),
+              runWorker: createV2WorkerRunner(ctx.session, ctx.agent, workerSessions),
               listProviders: async () => {
                 const [providersRes, modelsRes] = await Promise.all([
                   ctx.provider?.list

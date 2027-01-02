@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
+import type { PermissionRuleV2 } from "../src/callModelV2.js";
 import { SYNTHESIS_INSTRUCTIONS } from "../src/core.js";
 import { createMoaFusionV2 } from "../src/v2.js";
+import { GENERAL_RULES_V2, offersTool } from "./_fixtures/permissions.js";
 
 type ToolInfo = {
   name: string;
@@ -23,6 +25,7 @@ type CreateInput = {
   title?: string;
   agent?: string;
   model?: { id: string; providerID: string };
+  permissions?: PermissionRuleV2[];
 };
 
 function makeHarness(options: Record<string, unknown>) {
@@ -33,7 +36,15 @@ function makeHarness(options: Record<string, unknown>) {
   };
   let child = 0;
 
+  const agent = {
+    get: async ({ agentID }: { agentID: string }) => ({
+      location: { directory: "/mock" },
+      data: { id: agentID, permissions: GENERAL_RULES_V2 },
+    }),
+  };
+
   const session = {
+    get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID }),
     create: async (input: CreateInput) => {
       state.createCalls.push(input);
       child += 1;
@@ -82,6 +93,7 @@ function makeHarness(options: Record<string, unknown>) {
         });
       },
     },
+    agent,
     session,
     provider,
     model,
@@ -138,6 +150,22 @@ describe("MoaFusionPluginV2 [Component]", () => {
     expect(result.output).toContain("answer from ses_child_2");
     expect(state.createCalls).toHaveLength(2);
     expect(state.createCalls[0].parentID).toBe("ses_main");
+  });
+
+  it("Given the workerTools option When executed Then every worker session is limited to those tools", async () => {
+    const { tool, state, toolCtx } = await setupTool({
+      workers: ["openai/gpt-4o-mini", "openai/gpt-4o"],
+      workerTools: ["read", "knot_search"],
+    });
+
+    await tool.execute({ prompt: "do it" }, toolCtx("ses_main"));
+
+    expect(state.createCalls).toHaveLength(2);
+    for (const { permissions = [] } of state.createCalls) {
+      for (const name of ["read", "knot_search"]) expect(offersTool(permissions, name)).toBe(true);
+      for (const name of ["glob", "shell", "edit", "execute", "moa_fusion"])
+        expect(offersTool(permissions, name)).toBe(false);
+    }
   });
 
   it("Given an invocation from inside a worker session When executed Then refuses to fan out again", async () => {
