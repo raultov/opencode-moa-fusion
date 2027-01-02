@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import {
   assistantText,
   createV2WorkerRunner,
+  createV2Workers,
   type PermissionRuleV2,
   type V2AgentClient,
   type V2SessionClient,
@@ -29,6 +30,7 @@ type Script = {
   prompt?: (input?: unknown, options?: { signal?: AbortSignal }) => Promise<unknown>;
   wait?: () => Promise<void>;
   context?: () => Promise<unknown[]>;
+  interrupt?: () => Promise<unknown>;
 };
 
 /** Hanging prompt that rejects on abort, like the real client with a signal. */
@@ -49,7 +51,8 @@ function makeSession(script: Script = {}) {
     prompt: unknown[];
     wait: unknown[];
     context: unknown[];
-  } = { create: [], prompt: [], wait: [], context: [] };
+    interrupt: unknown[];
+  } = { create: [], prompt: [], wait: [], context: [], interrupt: [] };
   const session: V2SessionClient = {
     get: (async () => ({ id: "ses_parent", permissions: script.parentPermissions })) as never,
     create: (async (input: unknown) => {
@@ -68,6 +71,10 @@ function makeSession(script: Script = {}) {
     context: (async (input: unknown) => {
       calls.context.push(input);
       return (script.context ? await script.context() : []) as never;
+    }) as never,
+    interrupt: (async (input: unknown) => {
+      calls.interrupt.push(input);
+      return (script.interrupt ? await script.interrupt() : { interrupted: true }) as never;
     }) as never,
   };
   return { session, calls };
@@ -161,14 +168,78 @@ describe("createV2WorkerRunner [Component]", () => {
     if (!result.ok) expect(result.error).toContain("abort");
   });
 
-  it("Given worker tracking When run Then registers the child session id", async () => {
-    const { session } = makeSession();
-    const seen = new Set<string>();
-    const run = createV2WorkerRunner(session, makeAgents(), seen);
+  it("Given worker tracking When run Then registers the child session", async () => {
+    const workers = createV2Workers();
+    await createV2WorkerRunner(makeSession().session, makeAgents(), workers)(baseCall());
+    expect([...workers.sessions]).toEqual(["ses_child"]);
+  });
 
-    await run(baseCall());
+  describe("Scenario: worker that nobody waits for any more", () => {
+    /** A worker that only ends if it is stopped, and then takes a moment. Like V2 before 2.4.2, it ignores signals. */
+    const makeEndless = (over: Script = {}) => {
+      let ended = false;
+      let end = () => {};
+      const end$ = new Promise<void>((resolve) => {
+        end = () => {
+          ended = true;
+          resolve();
+        };
+      });
+      const interrupt = async () => {
+        setTimeout(end, 20);
+        return { interrupted: true };
+      };
+      return { ...makeSession({ wait: () => end$, interrupt, ...over }), hasEnded: () => ended };
+    };
 
-    expect(seen.has("ses_child")).toBe(true);
+    it("Given it takes longer than timeoutMs When run Then stops it, and returns when it has ended", async () => {
+      const { session, calls, hasEnded } = makeEndless();
+      const result = await createV2WorkerRunner(session, makeAgents())(baseCall({ timeoutMs: 10 }));
+      expect(result).toMatchObject({ ok: false, error: "timeout", sessionID: "ses_child" });
+      expect(calls.interrupt).toEqual([{ sessionID: "ses_child" }]);
+      expect(hasEnded()).toBe(true);
+    });
+
+    it("Given the user stops the agent When run Then stops it", async () => {
+      const { session, calls, hasEnded } = makeEndless();
+      const ac = new AbortController();
+      setTimeout(() => ac.abort(), 10);
+      const result = await createV2WorkerRunner(
+        session,
+        makeAgents(),
+      )(baseCall({ abort: ac.signal }));
+      expect(result).toMatchObject({ ok: false, error: "aborted" });
+      expect(calls.interrupt).toEqual([{ sessionID: "ses_child" }]);
+      expect(hasEnded()).toBe(true);
+    });
+
+    it("Given opencode shuts down When run Then leaves it, because opencode resumes it later", async () => {
+      const { session, calls } = makeEndless();
+      const workers = createV2Workers();
+      const ac = new AbortController();
+      setTimeout(() => {
+        workers.unloading = true;
+        ac.abort();
+      }, 10);
+      const run = createV2WorkerRunner(session, makeAgents(), workers);
+      expect(await run(baseCall({ abort: ac.signal }))).toMatchObject({ ok: false });
+      expect(calls.interrupt).toHaveLength(0);
+    });
+
+    it("Given opencode cannot stop it When run Then returns why the worker failed", async () => {
+      const interrupt = () => Promise.reject(new Error("Session not found"));
+      const { session } = makeEndless({ interrupt });
+      const run = createV2WorkerRunner(session, makeAgents());
+      expect(await run(baseCall({ timeoutMs: 10 }))).toMatchObject({ ok: false, error: "timeout" });
+    });
+
+    it("Given it ends by itself When run Then does not stop it", async () => {
+      const { session, calls } = makeSession({ context: async () => [assistant("hi")] });
+      expect(await createV2WorkerRunner(session, makeAgents())(baseCall())).toMatchObject({
+        ok: true,
+      });
+      expect(calls.interrupt).toHaveLength(0);
+    });
   });
 
   describe("Scenario: worker permissions", () => {
@@ -291,6 +362,16 @@ describe("createV2WorkerRunner [Component]", () => {
   it("Given several assistant messages When extracting text Then the last assistant message wins", () => {
     const text = assistantText([assistant("first"), { type: "user" }, assistant("second")]);
     expect(text).toBe("second");
+  });
+
+  it("Given a message with several texts When extracting text Then separates them, as opencode does", () => {
+    const content = [
+      { type: "text", text: "Let me see." },
+      { type: "reasoning", text: "hidden" },
+      { type: "text", text: "" },
+      { type: "text", text: "It is a cache." },
+    ];
+    expect(assistantText([{ type: "assistant", content }])).toBe("Let me see.\n\nIt is a cache.");
   });
 
   it("Given no assistant message When extracting text Then returns empty", () => {

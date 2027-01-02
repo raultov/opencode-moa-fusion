@@ -100,6 +100,17 @@ export type CallModelOpts = WorkerCall & {
   client: OpencodeClient;
 };
 
+const STOP_TIMEOUT_MS = 3000;
+
+/** Stop a worker that nobody waits for any more: it would go on spending tokens. */
+async function stopWorker(client: OpencodeClient, id: string): Promise<void> {
+  try {
+    await client.session.abort({ path: { id }, signal: AbortSignal.timeout(STOP_TIMEOUT_MS) });
+  } catch {
+    // The worker has failed anyway, and its result says why
+  }
+}
+
 export async function callModel(opts: CallModelOpts): Promise<WorkerResult> {
   const start = Date.now();
   const modelStr = `${opts.model.providerID}/${opts.model.modelID}`;
@@ -168,6 +179,7 @@ export async function callModel(opts: CallModelOpts): Promise<WorkerResult> {
 
     if (ac.signal.aborted) {
       errStr = sanitizeErrorMessage(ac.signal.reason || "aborted");
+      await stopWorker(opts.client, childSessionID);
     } else if (promptError) {
       errStr = sanitizeErrorMessage(promptError);
     } else if (promptRes?.error) {

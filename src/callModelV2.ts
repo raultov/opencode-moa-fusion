@@ -17,10 +17,30 @@ import { type PermissionNames, workerRules } from "./workerTools.js";
 
 type CreateInput = NonNullable<Parameters<SessionApi["create"]>[0]>;
 type PromptInput = Parameters<SessionApi["prompt"]>[0];
+type InterruptInput = Parameters<SessionApi["interrupt"]>[0];
 type RequestOptions = Parameters<SessionApi["create"]>[1];
 
-export type V2SessionClient = Pick<SessionApi, "get" | "create" | "prompt" | "wait" | "context">;
+export type V2SessionClient = Pick<
+  SessionApi,
+  "get" | "create" | "prompt" | "wait" | "context" | "interrupt"
+>;
 export type V2AgentClient = Pick<AgentApi, "get">;
+
+/** What the plugin knows about all its calls in a directory. */
+export type V2Workers = {
+  /** The sessions of the workers. */
+  sessions: Set<string>;
+  /** The messages of the agent with a call that was stopped. Providers can repeat the ID of a call. */
+  stopped: Set<string>;
+  /** opencode has unloaded the plugin and has not loaded it again: it is shutting down. */
+  unloading: boolean;
+};
+
+export const createV2Workers = (): V2Workers => ({
+  sessions: new Set(),
+  stopped: new Set(),
+  unloading: false,
+});
 
 /** A permission rule of opencode V2. The last rule that matches wins. */
 export type PermissionRuleV2 = NonNullable<CreateInput["permissions"]>[number];
@@ -57,15 +77,15 @@ type MessageLike = {
   error?: ErrorLike;
 };
 
-/** Last assistant message text (all `text` parts joined), or empty. */
+/** Last assistant message text, or empty. Its parts are joined as in the reports of opencode. */
 export function assistantText(messages: ReadonlyArray<MessageLike>): string {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
     if (message.type !== "assistant") continue;
     return (message.content ?? [])
-      .filter((part) => part.type === "text" && typeof part.text === "string")
-      .map((part) => part.text ?? "")
-      .join("");
+      .map((part) => (part.type === "text" && part.text) || "")
+      .filter((text) => text !== "")
+      .join("\n\n");
   }
   return "";
 }
@@ -80,10 +100,37 @@ export function assistantError(messages: ReadonlyArray<MessageLike>): string | u
   return (declined ?? last?.error)?.message;
 }
 
+/** Wait for a session to end, or reject if the signal aborts first. */
+async function waitFor(session: V2SessionClient, sessionID: string, signal: AbortSignal) {
+  // Before V2 2.4.2, opencode ignores the signal of its calls
+  const aborted = new Promise<never>((_, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) abort();
+    signal.addEventListener("abort", abort, { once: true });
+  });
+  await Promise.race([session.wait({ sessionID }, { signal }), aborted]);
+}
+
+/** When the user stops the agent, opencode waits 5 seconds for its tools. */
+const STOP_TIMEOUT_MS = 3000;
+
+/**
+ * Stop a worker that nobody waits for any more: it would go on spending tokens. Wait until it stops,
+ * so that its report (see `workerReports.ts`) arrives before the result of `moa_fusion`.
+ */
+async function stopWorker(session: V2SessionClient, sessionID: string): Promise<void> {
+  try {
+    await session.interrupt({ sessionID } as InterruptInput);
+    await waitFor(session, sessionID, AbortSignal.timeout(STOP_TIMEOUT_MS));
+  } catch {
+    // The worker has failed anyway, and its result says why
+  }
+}
+
 export function createV2WorkerRunner(
   session: V2SessionClient,
   agents: V2AgentClient,
-  workerSessionIDs?: Set<string>,
+  workers: V2Workers = createV2Workers(),
 ): WorkerRunner {
   return async (call: WorkerCall): Promise<WorkerResult> => {
     const start = Date.now();
@@ -116,7 +163,7 @@ export function createV2WorkerRunner(
           elapsedMs: Date.now() - start,
         };
       }
-      workerSessionIDs?.add(childSessionID);
+      workers.sessions.add(childSessionID);
 
       const ac = new AbortController();
       const onOuterAbort = () => ac.abort(new Error("aborted"));
@@ -134,7 +181,7 @@ export function createV2WorkerRunner(
           { sessionID: childSessionID, text } as PromptInput,
           { signal: ac.signal } as RequestOptions,
         );
-        await session.wait({ sessionID: childSessionID }, { signal: ac.signal });
+        await waitFor(session, childSessionID, ac.signal);
       } catch (e) {
         promptError = e;
       } finally {
@@ -145,6 +192,8 @@ export function createV2WorkerRunner(
       let errStr: string | undefined;
       if (ac.signal.aborted) {
         errStr = sanitizeErrorMessage(ac.signal.reason || "aborted");
+        // If opencode shuts down, it resumes the worker when it starts again
+        if (!workers.unloading) await stopWorker(session, childSessionID);
       } else if (promptError) {
         errStr = sanitizeErrorMessage(promptError);
       }

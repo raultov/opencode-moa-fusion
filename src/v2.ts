@@ -10,10 +10,17 @@
  * - Worker calls go through `ctx.session` child sessions (`callModelV2.ts`).
  * - Worker sessions are created without `moa_fusion`. An invocation made from
  *   inside one is refused here anyway, as a second barrier against recursion.
+ * - opencode also sends the agent the answer of each worker on its own. The
+ *   `context` hook handles those messages (`workerReports.ts`).
  */
 import { define, type Plugin } from "@opencode/plugin/promise/plugin";
-import { createV2WorkerRunner } from "./callModelV2.js";
+import { createV2WorkerRunner, createV2Workers, type V2Workers } from "./callModelV2.js";
 import { type MoaArgs, runMoaFusion, TOOL_DESCRIPTION } from "./core.js";
+import {
+  isWokenByStoppedWorkers,
+  type RequestMessage,
+  withoutRepeatedReports,
+} from "./workerReports.js";
 
 /** Keep in sync with `ArgsSchema` in `tool.ts` (V1 zod shape). */
 const ARGS_JSON_SCHEMA = {
@@ -46,11 +53,33 @@ const WORKER_REFUSAL =
   "moa_fusion is disabled inside MoA worker sessions: workers answer with text only (read-only directive).";
 
 export function createMoaFusionV2(): Plugin {
+  // opencode can reload the plugin while its calls are running, for example if its options change
+  const workersByDirectory = new Map<string, V2Workers>();
+
   return define({
     id: "opencode-moa-fusion",
     setup: (ctx) => {
       const options = (ctx.options ?? {}) as Record<string, unknown>;
-      const workerSessions = new Set<string>();
+      const { directory } = ctx.location;
+      const workers = workersByDirectory.get(directory) ?? createV2Workers();
+      workersByDirectory.set(directory, workers);
+      workers.unloading = false;
+
+      const removeRepeatedReports = (event: { messages: unknown[] }) => {
+        event.messages = withoutRepeatedReports(event.messages as RequestMessage[]);
+      };
+      ctx.session.hook("context", async (event) => {
+        if (isWokenByStoppedWorkers(event.messages as RequestMessage[], workers)) {
+          // opencode discards this request. With `resume`, it goes on if the user has written something
+          // in the meantime. If it fails, the agent runs, which is better than an error in its session
+          await ctx.session
+            .interrupt({ sessionID: event.sessionID, resume: true })
+            .catch(() => undefined);
+        }
+        removeRepeatedReports(event);
+      });
+      ctx.session.hook("compaction", removeRepeatedReports);
+      ctx.session.hook("generate", removeRepeatedReports);
 
       ctx.tool.transform((editor) => {
         editor.add({
@@ -62,11 +91,14 @@ export function createMoaFusionV2(): Plugin {
           input: ARGS_JSON_SCHEMA,
           output: { type: "string" },
           execute: async (args, toolCtx) => {
-            if (workerSessions.has(String(toolCtx.sessionID))) {
+            if (workers.sessions.has(String(toolCtx.sessionID))) {
               return { output: WORKER_REFUSAL, metadata: { partial: true } };
             }
+            const { messageID, signal } = toolCtx;
+            signal.addEventListener("abort", () => workers.stopped.add(messageID), { once: true });
+
             return runMoaFusion(args as MoaArgs, options, {
-              runWorker: createV2WorkerRunner(ctx.session, ctx.agent, workerSessions),
+              runWorker: createV2WorkerRunner(ctx.session, ctx.agent, workers),
               listProviders: async () => {
                 const [providersRes, modelsRes] = await Promise.all([
                   ctx.provider?.list
@@ -99,7 +131,7 @@ export function createMoaFusionV2(): Plugin {
                 return [...map.values()];
               },
               sessionID: String(toolCtx.sessionID),
-              abort: toolCtx.signal,
+              abort: signal,
               notify: async (title) => {
                 await toolCtx.progress({ title });
               },
@@ -107,6 +139,10 @@ export function createMoaFusionV2(): Plugin {
           },
         });
       });
+
+      return () => {
+        workers.unloading = true;
+      };
     },
   });
 }

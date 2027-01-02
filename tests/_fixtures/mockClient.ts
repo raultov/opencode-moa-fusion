@@ -67,6 +67,8 @@ export type MockClient = OpencodeClient & {
     createCalls: Array<MockCreateCall>;
     promptCalls: Array<{ path: { id: string }; body: MockPromptBody }>;
     deleteCalls: Array<{ path: { id: string } }>;
+    /** Sessions that were stopped. */
+    abortCalls: string[];
   };
   __script: {
     config: () => Promise<Config>;
@@ -85,12 +87,14 @@ export function makeMockClient(script: Partial<MockClient["__script"]> = {}): Mo
   const createCalls: Array<MockCreateCall> = [];
   const promptCalls: Array<{ path: { id: string }; body: MockPromptBody }> = [];
   const deleteCalls: Array<{ path: { id: string } }> = [];
+  const abortCalls: string[] = [];
 
   const client = {
     __spy: {
       createCalls,
       promptCalls,
       deleteCalls,
+      abortCalls,
     },
     __script: {
       config: script.config || (async () => ({}) as Config),
@@ -166,6 +170,10 @@ export function makeMockClient(script: Partial<MockClient["__script"]> = {}): Mo
         return { data: result, error: undefined } as unknown as Awaited<
           ReturnType<OpencodeClient["session"]["prompt"]>
         >;
+      },
+      abort: async ({ path }: { path: { id: string } }) => {
+        client.__spy.abortCalls.push(path.id);
+        return { data: true };
       },
     },
   };

@@ -55,6 +55,7 @@ describe("callModel [Component]", () => {
       // opencode turns this field into rules that replace those of the session.
       expect(promptBody.tools).toBeUndefined();
 
+      expect(client.__spy.abortCalls).toHaveLength(0);
       expect(client.__spy.deleteCalls).toHaveLength(0);
     });
   });
@@ -332,7 +333,7 @@ describe("callModel [Component]", () => {
   });
 
   describe("Scenario: per-call timeout exceeded", () => {
-    it("Given slow prompt When callModel is called Then returns timeout error", async () => {
+    it("Given slow prompt When callModel is called Then returns timeout error and stops the worker", async () => {
       const client = makeMockClient({
         onPrompt: async () => new Promise((r) => setTimeout(r, 100)),
       });
@@ -349,12 +350,29 @@ describe("callModel [Component]", () => {
         expect(result.error).toBe("timeout");
         expect(result.elapsedMs).toBeGreaterThanOrEqual(10);
       }
+      expect(client.__spy.abortCalls).toEqual(["mock_session_1"]);
       expect(client.__spy.deleteCalls).toHaveLength(0);
+    });
+
+    it("Given opencode cannot stop the worker When callModel is called Then still returns timeout error", async () => {
+      const client = makeMockClient({
+        onPrompt: async () => new Promise((r) => setTimeout(r, 50)),
+      });
+      client.session.abort = (() => Promise.reject(new Error("fetch failed"))) as never;
+      const result = await callModel({
+        client,
+        parentID: "p1",
+        model: { providerID: "p", modelID: "m" },
+        text: "t",
+        abort: new AbortController().signal,
+        timeoutMs: 10,
+      });
+      expect(result).toMatchObject({ ok: false, error: "timeout", sessionID: "mock_session_1" });
     });
   });
 
   describe("Scenario: outer ctx.abort fires", () => {
-    it("Given outer abort When callModel is called Then returns aborted error", async () => {
+    it("Given outer abort When callModel is called Then returns aborted error and stops the worker", async () => {
       const ac = new AbortController();
       const client = makeMockClient({
         onPrompt: async () =>
@@ -375,6 +393,7 @@ describe("callModel [Component]", () => {
       if (!result.ok) {
         expect(result.error).toBe("aborted");
       }
+      expect(client.__spy.abortCalls).toEqual(["mock_session_1"]);
       expect(client.__spy.deleteCalls).toHaveLength(0);
     });
 
