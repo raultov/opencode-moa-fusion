@@ -18,6 +18,7 @@
   ],
   "scripts": {
     "test": "bun test",
+    "test:e2e": "tsup && bun test --concurrent --max-concurrency 4 ./tests/e2e/*.e2e.ts",
     "typecheck": "tsc",
     "build": "tsup",
     "lint": "biome lint",

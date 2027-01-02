@@ -384,12 +384,23 @@ Worker sessions persist after completion so you can review their reasoning. If y
 | Script | Description |
 | --- | --- |
 | `bun test` | Run the Bun test suite |
+| `bun run test:e2e` | Build the plugin and run the [end-to-end tests](#end-to-end-tests) |
 | `bun run typecheck` | TypeScript type check (`tsc --noEmit`) |
 | `bun run build` | Compile plugin to `dist/` |
 | `bun run lint` | Run Biome linter |
 | `bun run lint:fix` | Apply Biome lint auto-fixes |
 | `bun run format` | Format source files with Biome |
 | `bun run check` | Run lint + format with auto-fix |
+
+### End-to-end tests
+
+They run the plugin in real opencode servers, with simulated models, so they need no account and spend no tokens. CI does not run them: use them before a release, or to check a new version of opencode:
+
+```bash
+OPENCODE_VERSIONS=2.7.0,1.19.6 bun run test:e2e
+```
+
+Without `OPENCODE_VERSIONS`, they test five versions, from the oldest that the plugin supports to the latest, which takes about three minutes. The first time it takes ten, because they download them with `npm` to `~/.cache/opencode-moa-fusion-e2e`, about 200 MB each. The tests of the TUI only run if `tmux` is installed, and those of Claude Code if `claude` is. [`tests/e2e/lab.ts`](tests/e2e/lab.ts) explains the other variables.
 
 ### Linter
 
