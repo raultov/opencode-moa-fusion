@@ -129,29 +129,10 @@ V2 notes:
 - The read-only system directive is folded into the prompt text (V2 prompts
   carry no system channel). The XML boundary wrapping, the actual
   prompt-injection defence, is unchanged.
-- `workerTools` has no effect on V2: workers run with their agent's tool set,
-  which for the default `general` includes `shell` and `edit`. To restrict them,
-  define an agent and select it with the `agent` plugin option:
-
-  ```json
-  {
-    "agents": {
-      "moa-worker": {
-        "description": "Read-only MoA worker",
-        "mode": "subagent",
-        "permissions": [
-          { "action": "*", "resource": "*", "effect": "deny" },
-          { "action": "read", "resource": "*", "effect": "allow" },
-          { "action": "glob", "resource": "*", "effect": "allow" },
-          { "action": "grep", "resource": "*", "effect": "allow" }
-        ]
-      }
-    }
-  }
-  ```
-
-- A `moa_fusion` call made from inside a worker session is refused (V1 disables
-  the tool in the worker's session instead).
+- `workerTools` has some [differences on V2](#workertools-on-opencode-v2).
+- V2 also reads the `plugin` key. Register the plugin under only one of them: if
+  it is in both, V2 uses the entry of `plugin` and ignores the options of the
+  other. The [installer](#installation) updates the entry where it finds it.
 - opencode V1 older than 1.18.29 cannot load the object entrypoint: stay on
   `opencode-moa-fusion@1.3.x` there.
 
@@ -162,13 +143,11 @@ V2 notes:
 | `workers` | `string[]` | _(required)_ | Worker model refs as `"providerID/modelID"`. |
 | `timeoutMs` | `number` | `300000` | Per-worker timeout in ms. |
 | `agent` | `string` | `"general"` | OpenCode agent profile each worker runs under. Cannot be overridden by the orchestrator at runtime — only via `opencode.json`. |
-| `workerTools` | `string[]` | `["read", "glob", "grep"]` | Allowlist of tools each worker may use, on opencode V1 only. See below. |
+| `workerTools` | `string[]` | `["read", "glob", "grep"]` | Allowlist of tools each worker may use. See below. |
 
 #### `workerTools` (optional)
 
 Each worker session runs as a child of the primary agent, but **workers are sandboxed to a read-only tool allowlist** so a compromised worker — or a prompt-injection payload that reaches a worker — cannot execute side-effects on your machine.
-
-> **opencode V1 only.** On V2, restrict the agent of the workers instead: see the [V2 notes](#opencode-v2-key-plugins).
 
 ```json
 {
@@ -187,8 +166,16 @@ Each worker session runs as a child of the primary agent, but **workers are sand
 - **Default**: `["read", "glob", "grep"]` — these are the minimum tools needed for code analysis, and none of them produce side effects.
 - **Empty array `[]`**: workers get **no** tools at all (pure LLM-only mode).
 - **Non-empty array**: only the listed tools are enabled. Everything else is **denied**: the well-known side-effect tools (`bash`, `write`, `edit`, `webfetch`, `patch`, `todowrite`), `task`, `skill` and the tools of your MCP servers.
+- **The list only takes tools away**: the rules of the agent, and those of the session that calls `moa_fusion`, still apply to the listed tools. A tool that the agent denies stays denied, and reading a `.env` asks you first.
+- **`edit`, `write` and `patch` are a single permission**: listing one of them enables the three.
 - **`moa_fusion` is always forced off inside workers** to prevent recursion, even if you accidentally list it.
 - To expose knot MCP tools to workers, list them explicitly: `["read", "glob", "grep", "knot-mcp_search_hybrid_context", "knot-mcp_find_callers"]`.
+
+##### `workerTools` on opencode V2
+
+- **Names**: both the V1 and the V2 ones work. `bash` is `shell` on V2, and `task` is `subagent`.
+- **The permission of `edit` covers more tools** than `write` and `patch`. In 2.7.0, also those that create and remove worktrees.
+- **Tools of MCP servers need V2 2.2.0 or newer.** Older versions only offer them inside `execute`, which is denied too. There, set `"codemode": false` on the server, under `mcp.servers`. Adding `execute` to the list also works, but before 2.2.3 it lets the workers make any HTTP request.
 
 ### Full example: custom `timeoutMs`, `agent`, and `workerTools`
 
@@ -378,6 +365,7 @@ Because the tool's output explicitly instructs the agent to synthesize a single 
 - **Agent never calls the tool / tool not listed**: The plugin's entry file was not found and OpenCode skipped it silently. Confirm `dist/index.js` exists at the path declared in `opencode.json` (run `bun run build`). Also confirm the primary agent's model supports tool calling — non-tool-calling models cannot invoke `moa_fusion` regardless of the prompt.
 - **`moa_fusion: no models configured`**: You haven't provided worker models via the tool arguments or the `opencode.json` configuration. Make sure to pass the `options` object with `workers` when registering the plugin, or include them in the prompt.
 - **`Unknown model: <provider>/<model>`**: The provided model name isn't registered in your OpenCode providers configuration. Worker refs must be fully qualified as `providerID/modelID` and match the spelling under `provider` in your `opencode.json` exactly (e.g. `google/gemini-2.5-flash`, not `gemini-2.5-flash`).
+- **A worker fails with `The user rejected permission…` or `The user declined this tool call`**: it asked to do something that needs your approval, such as reading a `.env`, and the answer was no. opencode ends the turn of the worker there. On V1, `opencode run` also answers no, because it cannot ask you. If the workers should be able to do it, allow it in the rules of their agent.
 - **Worker Timeouts**: If a worker takes too long and times out, the output will include the error. You can increase `timeoutMs` to give slow models more time.
 - **`Error: Server exited with code 1`** when running examples: This happens if another opencode instance is already listening on port 4096. Kill the existing process or change the port.
 
