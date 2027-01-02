@@ -17,51 +17,51 @@ import { normalizeCommandName } from "../src/commandName.js";
 // ── parseArgs ─────────────────────────────────────────────────────────────────
 
 describe("parseArgs [Unit]", () => {
-  it("Given no args Then returns null commandName and null scope", () => {
-    expect(parseArgs([])).toEqual({ commandName: null, scope: null });
+  const none = { commandName: null, scope: null, workers: null, unknown: [] };
+
+  it("Given no args Then returns null for every option", () => {
+    expect(parseArgs([])).toEqual(none);
   });
 
   it("Given --command-name=team Then returns commandName 'team'", () => {
-    expect(parseArgs(["--command-name=team"])).toEqual({
-      commandName: "team",
-      scope: null,
-    });
+    expect(parseArgs(["--command-name=team"])).toEqual({ ...none, commandName: "team" });
   });
 
   it("Given --scope=local Then returns scope 'local'", () => {
-    expect(parseArgs(["--scope=local"])).toEqual({
-      commandName: null,
-      scope: "local",
-    });
+    expect(parseArgs(["--scope=local"])).toEqual({ ...none, scope: "local" });
   });
 
   it("Given --scope=global Then returns scope 'global'", () => {
-    expect(parseArgs(["--scope=global"])).toEqual({
-      commandName: null,
-      scope: "global",
-    });
+    expect(parseArgs(["--scope=global"])).toEqual({ ...none, scope: "global" });
+  });
+
+  it("Given --workers Then returns the list without blanks", () => {
+    expect(parseArgs(["--workers=a/b, c/d,"]).workers).toEqual(["a/b", "c/d"]);
+  });
+
+  it("Given --workers without models Then returns an empty list, not null", () => {
+    expect(parseArgs(["--workers="]).workers).toEqual([]);
   });
 
   it("Given both flags Then returns both values", () => {
     expect(parseArgs(["--command-name=council", "--scope=global"])).toEqual({
+      ...none,
       commandName: "council",
       scope: "global",
     });
   });
 
-  it("Given unknown flag Then ignores it silently", () => {
-    expect(parseArgs(["--unknown=foo", "--command-name=moa"])).toEqual({
+  it("Given unknown flags Then returns them apart from the known ones", () => {
+    expect(parseArgs(["--unknown=foo", "--command-name=moa", "--scope=globl"])).toEqual({
+      ...none,
       commandName: "moa",
-      scope: null,
+      unknown: ["--unknown=foo", "--scope=globl"],
     });
   });
 
   it("Given --command-name with uppercase Then stores raw value (validation happens later)", () => {
     // parseArgs stores raw; normalizeCommandName is called in main()
-    expect(parseArgs(["--command-name=Council"])).toEqual({
-      commandName: "Council",
-      scope: null,
-    });
+    expect(parseArgs(["--command-name=Council"])).toEqual({ ...none, commandName: "Council" });
   });
 });
 
@@ -359,29 +359,138 @@ describe("CLI subprocess smoke test [E2E]", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("Given --scope=local and --command-name=smoketest When run in tmpdir Then creates expected files", () => {
-    // Runs fully non-interactive: no TTY prompts, no model fetch (opencode not in PATH)
-    execSync(`"${process.execPath}" "${distCli}" --scope=local --command-name=smoketest`, {
-      cwd: tmpDir,
-      env: { ...process.env, PATH: "" }, // no opencode in PATH → models = []
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: 15000,
-    });
+  it("Given every option with --scope=local When run in tmpdir Then creates expected files", () => {
+    // Runs fully non-interactive: no TTY prompts, and no need for opencode in PATH
+    execSync(
+      `"${process.execPath}" "${distCli}" --scope=local --command-name=smoketest --workers=a/b`,
+      {
+        cwd: tmpDir,
+        env: { ...process.env, PATH: "" },
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 15000,
+      },
+    );
 
     // opencode.json updated
     const cfg = JSON.parse(fs.readFileSync(path.join(tmpDir, "opencode.json"), "utf-8"));
-    const moaEntry = cfg.plugin.find((p: unknown) =>
-      typeof p === "string"
-        ? p.startsWith("opencode-moa-fusion")
-        : Array.isArray(p) &&
-          typeof (p as string[])[0] === "string" &&
-          (p as string[])[0].startsWith("opencode-moa-fusion"),
-    );
-    expect(moaEntry).toBeDefined();
+    expect(cfg.plugin).toEqual([[`opencode-moa-fusion@${VERSION}`, { workers: ["a/b"] }]]);
 
     // slash command installed
     const cmdPath = path.join(tmpDir, ".opencode", "command", "smoketest.md");
     expect(fs.existsSync(cmdPath)).toBe(true);
     expect(fs.readFileSync(cmdPath)).toEqual(fs.readFileSync(MOA_MD_SOURCE));
+  });
+});
+
+describe("CLI [E2E] (without a terminal, as in CI, unless a test gives it one)", () => {
+  let tmpDir: string;
+  let configPath: string;
+  const root = path.resolve(import.meta.dir, "..");
+  const distCli = path.join(root, "dist", "cli", "install.js");
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "moa-test-no-tty-"));
+    configPath = path.join(tmpDir, "opencode", "opencode.json");
+    fs.mkdirSync(path.join(tmpDir, "bin"));
+    // With models to choose from, the installer used to show the selector and exit with code 0
+    fs.writeFileSync(path.join(tmpDir, "bin", "opencode"), "#!/bin/sh\necho openai/gpt-4o-mini\n", {
+      mode: 0o755,
+    });
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const command = [Bun.which("node") ?? process.execPath, distCli];
+  const spawnOptions = () => ({
+    cwd: tmpDir,
+    env: { PATH: path.join(tmpDir, "bin"), XDG_CONFIG_HOME: tmpDir },
+    timeout: 15000,
+  });
+  const install = (args: string[]) => {
+    const { exitCode, stderr } = Bun.spawnSync([...command, ...args], {
+      ...spawnOptions(),
+      detached: true, // otherwise it finds the terminal that runs the tests, through /dev/tty
+      stdin: "ignore",
+      stderr: "pipe",
+    });
+    return { exitCode, stderr: stderr.toString() };
+  };
+
+  const writeConfig = (config: unknown) => {
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    fs.writeFileSync(configPath, JSON.stringify(config));
+  };
+  const readPlugins = () => JSON.parse(fs.readFileSync(configPath, "utf-8")).plugin;
+  const installedCommand = (name: string) =>
+    fs.existsSync(path.join(tmpDir, "opencode", "command", `${name}.md`));
+
+  it("Given each non-interactive command of the README When run Then installs the plugin with its workers and the slash command", () => {
+    const readme = fs.readFileSync(path.join(root, "README.md"), "utf-8").replace(/\\\n\s*/g, "");
+    const commands = [...readme.matchAll(/^npx opencode-moa-fusion@latest (--.+)$/gm)].map((m) =>
+      m[1].split(" "),
+    );
+    expect(commands.length).toBeGreaterThan(0);
+
+    for (const args of commands) {
+      fs.rmSync(path.dirname(configPath), { recursive: true, force: true });
+      expect(install(args)).toEqual({ exitCode: 0, stderr: "" });
+      const { workers, commandName } = parseArgs(args);
+      expect(readPlugins()).toEqual([[`opencode-moa-fusion@${VERSION}`, { workers }]]);
+      expect(installedCommand(commandName as string)).toBe(true);
+    }
+  });
+
+  it("Given no --workers and some in opencode.json When run Then keeps them", () => {
+    const options = { workers: ["a/b", "c/d"] };
+    writeConfig({ plugin: [["opencode-moa-fusion@1.0.0", options]] });
+    expect(install(["--scope=global", "--command-name=moa"]).exitCode).toBe(0);
+    expect(readPlugins()).toEqual([[`opencode-moa-fusion@${VERSION}`, options]]);
+  });
+
+  it("Given a terminal and Ctrl+C or Ctrl+D at the name of the command When run Then installs nothing", async () => {
+    for (const key of ["\x03", "\x04"]) {
+      let output = "";
+      const proc = Bun.spawn([...command, "--scope=global", "--workers=a/b"], {
+        ...spawnOptions(),
+        terminal: {
+          data: (terminal, data) => {
+            const asked = output.includes("Slash command name");
+            output += data.toString();
+            if (!asked && output.includes("Slash command name")) terminal.write(key);
+          },
+        },
+      });
+      const exitCode = await proc.exited;
+      proc.terminal?.close();
+      expect(exitCode).toBe(1);
+      expect(output).toContain("Nothing installed");
+      expect(fs.existsSync(path.dirname(configPath))).toBe(false);
+    }
+  });
+
+  it("Given no --workers and none in opencode.json When run Then fails, asks for the option and installs nothing", () => {
+    const { exitCode, stderr } = install(["--scope=global", "--command-name=moa"]);
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain("--workers=");
+    expect(fs.existsSync(path.dirname(configPath))).toBe(false);
+  });
+
+  it("Given a missing or misspelled option When run Then fails and names it", () => {
+    const { exitCode, stderr } = install(["--scope=globl", "--workers=a/b"]);
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain("Ignoring unknown option: --scope=globl");
+    expect(stderr).toContain("to ask for --scope and --command-name");
+  });
+
+  it("Given a --workers that is empty or has a model without provider When run Then fails and installs nothing", () => {
+    for (const workers of ["", "openai/gpt-4o-mini,gpt-4o"]) {
+      const args = ["--scope=global", "--command-name=moa", `--workers=${workers}`];
+      const { exitCode, stderr } = install(args);
+      expect(exitCode).toBe(1);
+      expect(stderr).toContain("Invalid --workers");
+      expect(fs.existsSync(path.dirname(configPath))).toBe(false);
+    }
   });
 });

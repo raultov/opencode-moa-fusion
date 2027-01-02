@@ -2,10 +2,14 @@
 
 // src/cli/install.ts
 //
-// Interactive installer for opencode-moa-fusion. Shipped as the `bin` of
-// this npm package. Invoked via:
+// Installer for opencode-moa-fusion. Shipped as the `bin` of this npm package.
+// Invoked via:
 //
-//   npx opencode-moa-fusion@<version> [--command-name=<name>] [--scope=local|global]
+//   npx opencode-moa-fusion@<version> [--scope=local|global] [--command-name=<name>]
+//     [--workers=<provider/model>,...]
+//
+// It asks for whatever is missing. Without a terminal, as in CI, it cannot ask:
+// it fails, except for the workers if opencode.json already has them.
 //
 // All env vars set on the npx invocation are inherited by `opencode models`
 // transparently, so providers requiring API keys / custom base URLs work
@@ -48,10 +52,12 @@ function die(msg: string, code = 1): never {
 export interface InstallArgs {
   commandName: string | null;
   scope: "local" | "global" | null;
+  workers: string[] | null;
+  unknown: string[];
 }
 
 export function parseArgs(argv: string[]): InstallArgs {
-  const opts: InstallArgs = { commandName: null, scope: null };
+  const opts: InstallArgs = { commandName: null, scope: null, workers: null, unknown: [] };
   for (const arg of argv) {
     if (arg.startsWith("--command-name=")) {
       opts.commandName = arg.slice("--command-name=".length);
@@ -59,15 +65,30 @@ export function parseArgs(argv: string[]): InstallArgs {
       opts.scope = "local";
     } else if (arg === "--scope=global") {
       opts.scope = "global";
+    } else if (arg.startsWith("--workers=")) {
+      opts.workers = arg
+        .slice("--workers=".length)
+        .split(",")
+        .map((w) => w.trim())
+        .filter(Boolean);
+    } else {
+      // not an error, for forward-compatibility
+      opts.unknown.push(arg);
     }
-    // unknown flags are silently ignored for forward-compatibility
   }
   return opts;
 }
 
-function ensureInteractiveTTY(): void {
-  if (process.platform === "win32") return;
-  if (process.stdout.isTTY && process.stdin.isTTY) return;
+const USAGE =
+  "npx opencode-moa-fusion@latest --scope=<local|global> --command-name=<name> --workers=<provider/model>,<provider/model>";
+
+/**
+ * Connects the prompts to the terminal, also when stdin or stdout are
+ * redirected. Returns false if there is none.
+ */
+function attachTerminal(): boolean {
+  if (process.stdout.isTTY && process.stdin.isTTY) return true;
+  if (process.platform === "win32") return false;
   try {
     // node:tty is CJS; use createRequire to keep ESM happy
     const tty = require_("tty") as typeof import("tty");
@@ -82,9 +103,9 @@ function ensureInteractiveTTY(): void {
       value: ttyWrite,
       configurable: true,
     });
+    return true;
   } catch {
-    console.error("No TTY available. Cannot run interactive installer.");
-    process.exit(1);
+    return false;
   }
 }
 
@@ -236,42 +257,26 @@ async function scopePrompt(): Promise<"local" | "global"> {
 async function commandNamePrompt(defaultName: string): Promise<string> {
   const fallback = normalizeCommandName(defaultName) ?? DEFAULT_COMMAND_NAME;
   return new Promise((resolve) => {
-    let settled = false;
-    const settle = (value: string) => {
-      if (settled) return;
-      settled = true;
-      resolve(value);
-    };
     const ask = () => {
       const rl = readline.createInterface({
         input: process.stdin,
         output: process.stdout,
         terminal: true,
       });
-      rl.on("close", () => settle(fallback));
       rl.question(
         `${C.bold}Slash command name${C.reset} ${C.gray}(Enter for /${fallback}): ${C.reset}`,
         (answer) => {
-          if (answer === undefined) {
-            rl.close();
-            return;
-          }
+          rl.close();
           const trimmed = answer.trim();
-          if (trimmed === "") {
-            rl.close();
-            return;
-          }
-          const normalized = normalizeCommandName(trimmed);
-          if (normalized) {
-            settle(normalized);
-            rl.close();
+          const name = trimmed === "" ? fallback : normalizeCommandName(trimmed);
+          if (name) {
+            resolve(name);
             return;
           }
           process.stdout.write(`${C.red}Invalid command name "${trimmed}".${C.reset}\n`);
           process.stdout.write(
             `${C.gray}  Must start with a letter, then lowercase letters / digits / hyphens / underscores (1-32 chars, no slashes).${C.reset}\n`,
           );
-          rl.close();
           ask();
         },
       );
@@ -418,10 +423,28 @@ export { MOA_MD_SOURCE, VERSION };
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
+  for (const arg of args.unknown) {
+    console.error(`${C.yellow}Ignoring unknown option: ${arg}${C.reset}`);
+  }
+  if (args.workers !== null) {
+    const invalid = args.workers.filter((w) => !/^[^/\s]+\/\S+$/.test(w));
+    if (args.workers.length === 0 || invalid.length > 0) {
+      die(
+        `Invalid --workers: "${invalid.join(", ")}". Expected models as <provider/model>, separated by commas.`,
+      );
+    }
+  }
 
-  // Only invoke TTY fallback when interactive prompts are needed
-  const needsInteraction = args.scope === null || args.commandName === null;
-  if (needsInteraction) ensureInteractiveTTY();
+  const missing = [
+    args.scope === null && "--scope",
+    args.commandName === null && "--command-name",
+  ].filter(Boolean);
+  // Only look for a terminal when something has to be asked
+  const hasTerminal = (missing.length > 0 || args.workers === null) && attachTerminal();
+  // Not on Windows: Git Bash may not report a TTY, and these two prompts just read lines
+  if (missing.length > 0 && !hasTerminal && process.platform !== "win32") {
+    die(`No terminal available to ask for ${missing.join(" and ")}.\nUsage: ${USAGE}`);
+  }
 
   const scope: "local" | "global" = args.scope ?? (await scopePrompt());
 
@@ -454,17 +477,29 @@ async function main(): Promise<void> {
       ? path.join(xdgConfig, "opencode", "command")
       : path.join(process.cwd(), ".opencode", "command");
 
-  console.log(`\n${C.blue}Fetching available models...${C.reset}`);
-  const models = getOpencodeModels();
   let workers: string[];
-  if (models.length > 0) {
-    const existingWorkers = getExistingWorkers(configPath);
-    workers = await multiSelectPrompt(models, existingWorkers);
+  if (args.workers !== null) {
+    workers = args.workers;
+  } else if (!hasTerminal) {
+    workers = getExistingWorkers(configPath);
+    if (workers.length === 0) {
+      die(
+        `No terminal available to choose the workers, and ${configPath} has none.\nUsage: ${USAGE}`,
+      );
+    }
+    console.log(`\n${C.blue}Keeping the configured workers: ${workers.join(", ")}${C.reset}`);
   } else {
-    console.log(
-      `${C.yellow}Could not fetch models. You can add them to opencode.json manually later.${C.reset}`,
-    );
-    workers = [];
+    console.log(`\n${C.blue}Fetching available models...${C.reset}`);
+    const models = getOpencodeModels();
+    if (models.length > 0) {
+      const existingWorkers = getExistingWorkers(configPath);
+      workers = await multiSelectPrompt(models, existingWorkers);
+    } else {
+      console.log(
+        `${C.yellow}Could not fetch models. You can add them to opencode.json manually later.${C.reset}`,
+      );
+      workers = [];
+    }
   }
 
   console.log(`\n${C.blue}Merging plugin entry...${C.reset}`);
@@ -489,6 +524,8 @@ async function main(): Promise<void> {
   console.log(
     `${C.bold}All done! Please restart OpenCode to use the /${commandName} command.${C.reset}\n`,
   );
+  // A stdin attached to /dev/tty would keep the process alive
+  if (hasTerminal) process.stdin.destroy();
 }
 
 // Only run when executed directly, not when imported by tests
@@ -497,8 +534,15 @@ const isMain =
   process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isMain) {
-  main().catch((err) => {
-    console.error(`${C.red}${(err as Error).message ?? err}${C.reset}`);
-    process.exit(1);
-  });
+  // Node would exit with code 0 if the input ends, or Ctrl+C closes it, while a prompt waits for
+  // its answer
+  const unanswered = () =>
+    die(`The input ended before every answer was given. Nothing installed.\nUsage: ${USAGE}`);
+  process.once("beforeExit", unanswered);
+  main()
+    .then(() => process.off("beforeExit", unanswered))
+    .catch((err) => {
+      console.error(`${C.red}${(err as Error).message ?? err}${C.reset}`);
+      process.exit(1);
+    });
 }

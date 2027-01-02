@@ -37,10 +37,19 @@ ANTHROPIC_API_KEY=x ANTHROPIC_BASE_URL=http://127.0.0.1:3456 \
 ### Non-interactive mode (CI / dotfiles)
 
 ```bash
-npx opencode-moa-fusion@latest --command-name=council
+npx opencode-moa-fusion@latest \
+  --scope=global \
+  --command-name=council \
+  --workers=openai/gpt-4o-mini,anthropic/claude-3-5-haiku-latest
 ```
 
-The `--command-name` flag accepts `^[a-z][a-z0-9_-]{0,31}$`.
+| Option | Value |
+| --- | --- |
+| `--scope` | `local` or `global`. |
+| `--command-name` | Name of the slash command: `^[a-z][a-z0-9_-]{0,31}$`. |
+| `--workers` | Worker models as `provider/model`, separated by commas. Without it, the installer keeps those already in `opencode.json`. |
+
+Without a terminal, the installer cannot ask for a missing option: it says what it needs, installs nothing and exits with code 1. On Windows, always pass the three: it cannot tell some terminals, such as Git Bash, from a script, so it may wait for an answer. In a terminal, it only asks for the options you leave out.
 
 ### Version pinning
 
@@ -278,10 +287,10 @@ Installing /team command...
 ✓ Installed /team command at ~/.config/opencode/command/team.md
 ```
 
-For non-interactive installations (CI, scripted rollouts), pass `--command-name=<name>`:
+For non-interactive installations (CI, scripted rollouts), pass it with `--command-name=<name>`, together with the [other options](#non-interactive-mode-ci--dotfiles):
 
 ```bash
-npx opencode-moa-fusion@latest --command-name=council
+npx opencode-moa-fusion@latest --scope=global --command-name=council --workers=openai/gpt-4o-mini
 ```
 
 Rules enforced for the command name:
