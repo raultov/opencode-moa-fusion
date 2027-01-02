@@ -1,5 +1,6 @@
 import type { AssistantMessage, Config, OpencodeClient, Part, Session } from "@opencode-ai/sdk";
 import type { PermissionRule } from "../../src/callModel.js";
+import { GENERAL_RULES_V1 } from "./permissions.js";
 
 export type MockPart = { type: "text"; text: string } | Part;
 export type MockPartArray = Array<MockPart>;
@@ -13,7 +14,7 @@ export type MockPromptBody = {
 };
 
 export type MockPromptData = {
-  info?: AssistantMessage;
+  info?: Partial<AssistantMessage>;
   parts: MockPartArray;
 };
 
@@ -59,7 +60,7 @@ export type MockCreateCall = {
   body?: { parentID?: string; title?: string; agent?: string; permission?: PermissionRule[] };
 };
 
-export type MockAgent = { name: string; permission: PermissionRule[] };
+export type MockAgent = { name: string; permission: readonly PermissionRule[] };
 
 export type MockClient = OpencodeClient & {
   __spy: {
@@ -70,7 +71,9 @@ export type MockClient = OpencodeClient & {
   __script: {
     config: () => Promise<Config>;
     providers: () => Promise<MockProvidersResponse>;
-    agents: () => Promise<{ data?: MockAgent[] }>;
+    agents: () => Promise<{ data: MockAgent[] }>;
+    /** The session that calls moa_fusion. */
+    parent: () => Promise<{ data: { permission?: PermissionRule[] } }>;
     onPrompt: (sessionID: string, body: MockPromptBody) => Promise<MockPromptData> | Promise<never>;
   };
 };
@@ -122,7 +125,12 @@ export function makeMockClient(script: Partial<MockClient["__script"]> = {}): Mo
             default: {},
           },
         })),
-      agents: script.agents || (async () => ({ data: [] })),
+      agents:
+        script.agents ||
+        (async () => ({
+          data: ["general", "plan"].map((name) => ({ name, permission: GENERAL_RULES_V1 })),
+        })),
+      parent: script.parent || (async () => ({ data: {} })),
       onPrompt:
         script.onPrompt ||
         (async () => {
@@ -137,6 +145,7 @@ export function makeMockClient(script: Partial<MockClient["__script"]> = {}): Mo
       agents: async () => client.__script.agents(),
     },
     session: {
+      get: async () => client.__script.parent(),
       create: async (args: CreateCallArgs) => {
         client.__spy.createCalls.push(args as unknown as MockCreateCall);
         const session: Session = {
@@ -161,17 +170,4 @@ export function makeMockClient(script: Partial<MockClient["__script"]> = {}): Mo
     },
   };
   return client as unknown as MockClient;
-}
-
-/**
- * Whether opencode V1 offers a tool to a session with these rules: the last
- * rule that matches its name decides, and a deny of every pattern removes it.
- */
-export function offersTool(rules: PermissionRule[] | undefined, tool: string): boolean {
-  const matches = (rule: PermissionRule) =>
-    new RegExp(
-      `^${rule.permission.replace(/[.+^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*")}$`,
-    ).test(tool);
-  const last = (rules ?? []).filter(matches).at(-1);
-  return !(last?.pattern === "*" && last.action === "deny");
 }

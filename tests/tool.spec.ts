@@ -3,12 +3,8 @@ import type { ToolContext, ToolDefinition } from "@opencode-ai/plugin";
 import type { OpencodeClient } from "@opencode-ai/sdk";
 import { sleep } from "bun";
 import { moaFusionTool } from "../src/tool.js";
-import {
-  type MockClient,
-  type MockPromptData,
-  makeMockClient,
-  offersTool,
-} from "./_fixtures/mockClient.js";
+import { type MockClient, type MockPromptData, makeMockClient } from "./_fixtures/mockClient.js";
+import { offersTool } from "./_fixtures/permissions.js";
 
 type ToolResult = Awaited<ReturnType<ToolDefinition["execute"]>>;
 type ObjectToolResult = { output: string; metadata: { partial: boolean } };

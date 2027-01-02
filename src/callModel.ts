@@ -3,6 +3,7 @@ import { READ_ONLY_DIRECTIVE, type WorkerCall, wrapUserPrompt } from "./core.js"
 import { partsToText } from "./extract.js";
 import { sanitizeErrorMessage } from "./sanitize.js";
 import type { WorkerResult } from "./types.js";
+import { type PermissionNames, workerRules } from "./workerTools.js";
 
 // Re-exported for existing consumers and tests.
 export { READ_ONLY_DIRECTIVE, wrapUserPrompt } from "./core.js";
@@ -21,42 +22,57 @@ type ExtendedSessionCreateBody = SessionCreateBody & {
   permission?: PermissionRule[];
 };
 
+const V1_NAMES: PermissionNames = {
+  aliases: new Map([
+    ["write", "edit"],
+    ["patch", "edit"],
+    ["apply_patch", "edit"],
+  ]),
+};
+
 /**
- * Session rules that turn the worker's `tools` map into what opencode enforces.
- *
- * `external_directory` is not a tool, but a `"*"` rule decides it too, so the
- * agent's own rules go after it: they say which directories outside the project
- * can be read, such as the one of its truncated outputs. The `tools` field of
- * `session.prompt` cannot express them, hence `session.create`.
+ * Session rules of a worker. See `workerRules`. The `tools` field of `session.prompt` cannot
+ * express them, hence `session.create`.
  */
 export function workerPermission(
   tools: Record<string, boolean>,
-  agentRules: PermissionRule[],
+  inherited: readonly PermissionRule[],
 ): PermissionRule[] {
-  const { "*": everything, ...named } = tools;
-  const rule = (permission: string, enabled: boolean): PermissionRule => ({
-    permission,
-    pattern: "*",
-    action: enabled ? "allow" : "deny",
-  });
-  return [
-    ...(everything === undefined ? [] : [rule("*", everything)]),
-    ...agentRules.filter((r) => r.permission === "external_directory"),
-    ...Object.entries(named).map(([name, enabled]) => rule(name, enabled)),
-    rule("moa_fusion", false),
-  ];
+  return workerRules(
+    tools,
+    inherited.map(({ permission, pattern, action }) => ({
+      tool: permission,
+      resource: pattern,
+      effect: action,
+    })),
+    V1_NAMES,
+  ).map(({ tool, resource, effect }) => ({ permission: tool, pattern: resource, action: effect }));
 }
 
-/** Rules of an agent, or none if opencode does not give them: the worker is then more restricted. */
-async function fetchAgentRules(client: OpencodeClient, name: string): Promise<PermissionRule[]> {
-  try {
-    const agents = (await client.app.agents()).data ?? [];
-    // The SDK types still describe the older object shape.
-    const rules: unknown = agents.find((agent) => agent.name === name)?.permission;
-    return Array.isArray(rules) ? rules : [];
-  } catch {
-    return [];
-  }
+/**
+ * Rules that a subagent of opencode V1 has: those of its agent, and the ones of the calling session
+ * that restrict it.
+ */
+async function inheritedRules(
+  client: OpencodeClient,
+  agentName: string,
+  parentID: string,
+): Promise<PermissionRule[]> {
+  const [agents, parent] = await Promise.all([
+    client.app.agents({ throwOnError: true }),
+    client.session.get({ path: { id: parentID }, throwOnError: true }),
+  ]);
+  const agent = agents.data.find(({ name }) => name === agentName);
+  if (!agent) throw new Error(`Agent not found: ${agentName}`);
+  // The types of the SDK are older than these rules
+  const agentRules = agent.permission as unknown as PermissionRule[];
+  const { permission: sessionRules = [] } = parent.data as { permission?: PermissionRule[] };
+  return [
+    ...agentRules,
+    ...sessionRules.filter(
+      (rule) => rule.action === "deny" || rule.permission === "external_directory",
+    ),
+  ];
 }
 
 type PromptResult = {
@@ -82,7 +98,10 @@ export async function callModel(opts: CallModelOpts): Promise<WorkerResult> {
         parentID: opts.parentID,
         title: `moa:${opts.model.modelID}`,
         agent,
-        permission: workerPermission(opts.tools ?? {}, await fetchAgentRules(opts.client, agent)),
+        permission: workerPermission(
+          opts.tools ?? {},
+          await inheritedRules(opts.client, agent, opts.parentID),
+        ),
       } as ExtendedSessionCreateBody,
     });
 
